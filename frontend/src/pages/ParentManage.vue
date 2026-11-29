@@ -1245,7 +1245,7 @@ onMounted(load)
           <div class="panel-head">
             <div>
               <h2 id="parent-task-list-heading">家长任务</h2>
-              <p class="hint">家长完成，孩子确认后获得积分</p>
+              <p class="hint">孩子确认完成后，执行家长可在看板存入积分。</p>
             </div>
           </div>
           <n-spin v-if="parentTasksLoading" aria-label="正在加载家长任务" />
@@ -1260,7 +1260,7 @@ onMounted(load)
                 <strong>{{ task.title }}</strong>
                 <span>{{ task.assigned_parent_name }} 执行 · {{ task.child_name }} 受益</span>
                 <span>
-                  +{{ task.points }} 积分 · {{ taskTypeLabel(task.task_type) }} · {{ task.active ? '启用' : '停用' }}
+                  任务分值 {{ task.points }} 分 · {{ taskTypeLabel(task.task_type) }} · {{ task.active ? '启用' : '停用' }}
                   <template v-if="task.task_type === 'daily' && task.active_weekdays.length < 7"> · {{ weekdayLabel(task.active_weekdays) }}</template>
                 </span>
               </div>
@@ -1786,7 +1786,7 @@ onMounted(load)
         </div>
         <div class="field-row three">
           <div class="field">
-            <label>积分</label>
+            <label>{{ taskAudience === 'parent' ? '任务分值' : '积分' }}</label>
             <input v-model.number="taskForm.points" type="number" min="0" :max="taskAudience === 'parent' ? 1000 : 10000" class="native-input" />
           </div>
           <div class="field">

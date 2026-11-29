@@ -1,6 +1,10 @@
 ROLE_PARENT = "parent"
 ROLE_CHILD = "child"
 
+PARENT_TASK_CREDIT = "parent_task"
+PARENT_TASK_SUBMISSION_REF = "parent_task_submission"
+PARENT_TASK_DEPOSIT_REF = "parent_task_deposit"
+
 TASK_DAILY = "daily"
 TASK_WEEKLY = "weekly"
 TASK_ONCE = "once"

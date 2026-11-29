@@ -75,6 +75,39 @@ onMounted(async () => {
         </button>
       </div>
 
+      <section
+        v-if="activeTab === 'points' && points?.breakdown"
+        class="detail-card"
+        aria-labelledby="points-breakdown-title"
+      >
+        <h2 id="points-breakdown-title">累计积分来源</h2>
+        <dl class="points-ledger">
+          <div>
+            <dt>自己挣的</dt>
+            <dd>{{ signedPoints(points.breakdown.own_earned) }}</dd>
+          </div>
+          <div>
+            <dt>家长支持</dt>
+            <dd>{{ signedPoints(points.breakdown.parent_support) }}</dd>
+          </div>
+          <div>
+            <dt>兑换扣分</dt>
+            <dd>{{ signedPoints(points.breakdown.redemption_delta) }}</dd>
+          </div>
+          <div>
+            <dt>积分调整</dt>
+            <dd>{{ signedPoints(points.breakdown.adjustment_delta) }}</dd>
+          </div>
+          <div class="points-ledger-total">
+            <dt>当前总积分</dt>
+            <dd><strong>{{ points.balance }}</strong> 分</dd>
+          </div>
+        </dl>
+        <p v-if="points.locked > 0" class="points-ledger-note">
+          已锁定 {{ points.locked }} 分 · 可用 {{ points.available }} 分
+        </p>
+      </section>
+
       <section v-if="activeTab === 'points'" class="detail-card">
         <div v-if="!points || points.transactions.length === 0">
           <EmptyState
@@ -148,3 +181,46 @@ onMounted(async () => {
     <ChildNav />
   </main>
 </template>
+
+<style scoped>
+.points-ledger {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.points-ledger > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 0;
+  color: var(--ink-soft);
+  font-size: 14px;
+}
+
+.points-ledger dd {
+  margin: 0;
+  color: var(--ink);
+  font-weight: 700;
+  text-align: right;
+}
+
+.points-ledger > .points-ledger-total {
+  margin-top: 8px;
+  padding: 8px 0 0;
+  border-top: 1px dashed var(--line-strong);
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.points-ledger-total strong {
+  font-size: 24px;
+}
+
+.points-ledger-note {
+  margin: 4px 0 0;
+  color: var(--ink-soft);
+  font-size: 12px;
+  text-align: right;
+}
+</style>

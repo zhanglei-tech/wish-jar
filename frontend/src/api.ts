@@ -11,6 +11,7 @@ import type {
   MemberPublic,
   ParentDashboard,
   ParentTask,
+  ParentTaskDepositBalance,
   ParentTaskPayload,
   ParentTaskSubmission,
   ParentTaskUpdate,
@@ -154,6 +155,11 @@ export const api = {
     request<void>(`/parent-tasks/${id}/reminders`, { method: 'POST' }),
   confirmParentTask: (id: number) =>
     request<ParentTaskSubmission>(`/parent-task-submissions/${id}/confirmation`, { method: 'PATCH' }),
+  depositParentTaskPoints: (childId: number, amount: number, lastDepositId: number | null) =>
+    request<ParentTaskDepositBalance>(`/parent-task-deposits/${childId}`, {
+      method: 'POST',
+      json: { amount, last_deposit_id: lastDepositId },
+    }),
 
   submitTask: (taskId: number, note: string, photo?: File | null) => {
     const form = new FormData()

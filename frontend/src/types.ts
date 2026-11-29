@@ -146,6 +146,13 @@ export interface ParentTaskCard {
   reminded: boolean
 }
 
+export interface ParentTaskDepositBalance {
+  child_id: number
+  child_name: string
+  available_points: number
+  last_deposit_id: number | null
+}
+
 export interface ParentTaskSubmission {
   id: number
   task_id: number
@@ -197,6 +204,12 @@ export interface PointSummary {
   balance: number
   available: number
   locked: number
+  breakdown: {
+    own_earned: number
+    parent_support: number
+    redemption_delta: number
+    adjustment_delta: number
+  }
   lifetime_earned: number
   level: number
   level_progress: number
@@ -384,6 +397,7 @@ export interface ParentDashboard {
   active_locks: SavingsLock[]
   today_tasks: TodayTask[]
   parent_tasks: ParentTaskCard[]
+  parent_task_deposit_balances: ParentTaskDepositBalance[]
 }
 
 export interface SetupPayload {

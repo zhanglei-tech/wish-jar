@@ -1673,6 +1673,7 @@ def parent_dashboard(
 ) -> ParentDashboard:
     dashboard = build_parent_dashboard(db, current, settings)
     dashboard.parent_tasks = parent_tasks.current_cards(db, current, settings)
+    dashboard.parent_task_deposit_balances = parent_tasks.deposit_balances(db, current)
     return dashboard
 
 

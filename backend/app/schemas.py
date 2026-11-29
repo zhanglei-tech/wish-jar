@@ -315,6 +315,20 @@ class ParentTaskSubmissionCreate(BaseModel):
     note: str = Field(default="", max_length=200)
 
 
+class ParentTaskDepositBalance(BaseModel):
+    child_id: int
+    child_name: str
+    available_points: int
+    last_deposit_id: int | None
+
+
+class ParentTaskDepositCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    amount: int = Field(strict=True, gt=0)
+    last_deposit_id: int | None = Field(strict=True, gt=0)
+
+
 class ParentTaskSubmissionOut(BaseModel):
     id: int
     task_id: int
@@ -381,11 +395,19 @@ class LevelConfigUpdate(BaseModel):
     thresholds: list[LevelThresholdItem] = Field(min_length=19, max_length=19)
 
 
+class PointBreakdown(BaseModel):
+    own_earned: int
+    parent_support: int
+    redemption_delta: int
+    adjustment_delta: int
+
+
 class PointSummary(BaseModel):
     child_id: int
     balance: int
     available: int
     locked: int
+    breakdown: PointBreakdown
     lifetime_earned: int
     level: int
     level_progress: int
@@ -670,6 +692,7 @@ class ParentDashboard(BaseModel):
     active_locks: list[SavingsLockOut]
     today_tasks: list[TodayTaskOut]
     parent_tasks: list[ParentTaskCard] = Field(default_factory=list)
+    parent_task_deposit_balances: list[ParentTaskDepositBalance] = Field(default_factory=list)
 
 
 class BackupOut(BaseModel):

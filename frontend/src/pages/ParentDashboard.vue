@@ -8,13 +8,14 @@ import {
   useDialog,
   useMessage,
 } from 'naive-ui'
-import { api } from '../api'
+import { api, ApiError } from '../api'
 import EmptyState from '../components/EmptyState.vue'
 import ParentNav from '../components/ParentNav.vue'
 import TaskSubmitModal from '../components/TaskSubmitModal.vue'
 import type {
   ParentDashboard,
   ParentTaskCard,
+  ParentTaskDepositBalance,
   Redemption,
   SavingsLock,
   Submission,
@@ -75,6 +76,44 @@ async function submitParentTask() {
     message.error(err instanceof Error ? err.message : '提交失败，请再试一次')
   } finally {
     parentTaskBusy.value = false
+  }
+}
+
+const depositOpen = ref(false)
+const depositTarget = ref<ParentTaskDepositBalance | null>(null)
+const depositAmount = ref<number | ''>('')
+const depositBusy = ref(false)
+const canDeposit = computed(() => {
+  const target = depositTarget.value
+  const amount = depositAmount.value
+  return target !== null && typeof amount === 'number' && Number.isSafeInteger(amount)
+    && amount >= 1 && amount <= target.available_points
+})
+
+function openDeposit(balance: ParentTaskDepositBalance) {
+  depositTarget.value = balance
+  depositAmount.value = ''
+  depositOpen.value = true
+}
+
+async function submitDeposit() {
+  const target = depositTarget.value
+  const amount = depositAmount.value
+  if (!target || typeof amount !== 'number' || !canDeposit.value || depositBusy.value) return
+  depositBusy.value = true
+  try {
+    await api.depositParentTaskPoints(target.child_id, amount, target.last_deposit_id)
+    depositOpen.value = false
+    message.success(`已为 ${target.child_name} 存入 ${amount} 积分`)
+    await load()
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : '存入失败，请再试一次')
+    if (err instanceof ApiError && err.status === 409) {
+      depositOpen.value = false
+      await load()
+    }
+  } finally {
+    depositBusy.value = false
   }
 }
 
@@ -461,8 +500,25 @@ async function adjustPoints() {
           <div class="panel-head">
             <div>
               <h2>我的家长任务</h2>
-              <p class="hint">孩子确认后积分入账</p>
+              <p class="hint">孩子确认后，你可以选择存入多少积分。</p>
             </div>
+          </div>
+          <div v-if="dashboard.parent_task_deposit_balances?.length" class="review-list deposit-list">
+            <article
+              v-for="balance in dashboard.parent_task_deposit_balances"
+              :key="balance.child_id"
+              class="review-card deposit-row"
+            >
+              <div>
+                <h3>{{ balance.child_name }}</h3>
+                <p>可存入 <strong>{{ balance.available_points }}</strong> 分</p>
+              </div>
+              <n-button
+                class="parent-task-control"
+                type="primary"
+                @click="openDeposit(balance)"
+              >存入积分</n-button>
+            </article>
           </div>
           <p v-if="!dashboard.parent_tasks?.length" class="muted">当前没有分配给你的家长任务。</p>
           <div v-else class="review-list">
@@ -634,7 +690,7 @@ async function adjustPoints() {
     >
       <div v-if="parentTaskTarget" class="modal-form">
         <p><strong>{{ parentTaskTarget.task.title }}</strong></p>
-        <p class="muted">{{ parentTaskTarget.task.child_name }} 确认后获得 {{ parentTaskTarget.task.points }} 积分。</p>
+        <p class="muted">{{ parentTaskTarget.task.child_name }} 确认后，你可为其存入这笔任务积分（{{ parentTaskTarget.task.points }} 分）。</p>
         <div class="field">
           <label for="parent-task-note">备注（可选）</label>
           <n-input
@@ -652,6 +708,48 @@ async function adjustPoints() {
           <n-button class="parent-task-control" type="primary" :loading="parentTaskBusy" @click="submitParentTask">
             提交给孩子确认
           </n-button>
+        </div>
+      </template>
+    </n-modal>
+
+    <n-modal
+      v-model:show="depositOpen"
+      preset="card"
+      :style="{ width: 'min(440px, 92vw)' }"
+      title="存入积分"
+      :mask-closable="!depositBusy"
+      :close-on-esc="!depositBusy"
+      :closable="false"
+    >
+      <form v-if="depositTarget" id="parent-task-deposit" class="modal-form" @submit.prevent="submitDeposit">
+        <p>给 <strong>{{ depositTarget.child_name }}</strong> 存入积分，当前可存入 {{ depositTarget.available_points }} 分。</p>
+        <div class="field">
+          <label for="parent-task-deposit-amount">存入金额（分）</label>
+          <input
+            id="parent-task-deposit-amount"
+            v-model.number="depositAmount"
+            class="native-input parent-task-control"
+            type="number"
+            inputmode="numeric"
+            min="1"
+            :max="depositTarget.available_points"
+            step="1"
+            required
+            :disabled="depositBusy"
+          />
+        </div>
+      </form>
+      <template #footer>
+        <div class="modal-footer">
+          <n-button class="parent-task-control" :disabled="depositBusy" @click="depositOpen = false">取消</n-button>
+          <n-button
+            class="parent-task-control"
+            type="primary"
+            attr-type="submit"
+            form="parent-task-deposit"
+            :disabled="!canDeposit || depositBusy"
+            :loading="depositBusy"
+          >确认存入</n-button>
         </div>
       </template>
     </n-modal>
@@ -696,3 +794,18 @@ async function adjustPoints() {
     </n-modal>
   </main>
 </template>
+
+<style scoped>
+.deposit-list {
+  margin-bottom: 12px;
+}
+
+.deposit-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--teal-soft);
+}
+</style>

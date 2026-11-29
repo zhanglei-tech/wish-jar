@@ -7,7 +7,15 @@ from . import parent_tasks
 from .auth import get_db, get_settings, require_child, require_parent
 from .config import Settings
 from .models import Member
-from .schemas import ParentTaskCreate, ParentTaskOut, ParentTaskSubmissionCreate, ParentTaskSubmissionOut, ParentTaskUpdate
+from .schemas import (
+    ParentTaskCreate,
+    ParentTaskDepositBalance,
+    ParentTaskDepositCreate,
+    ParentTaskOut,
+    ParentTaskSubmissionCreate,
+    ParentTaskSubmissionOut,
+    ParentTaskUpdate,
+)
 
 router = APIRouter(tags=["parent tasks"])
 
@@ -91,3 +99,14 @@ def confirm_parent_task(
 ):
     with _handle(db, current):
         return parent_tasks.confirm(db, current, submission_id)
+
+
+@router.post("/parent-task-deposits/{child_id}", response_model=ParentTaskDepositBalance, status_code=201)
+def deposit_parent_task_points(
+    child_id: int,
+    payload: ParentTaskDepositCreate,
+    current: Member = Depends(require_parent),
+    db: Session = Depends(get_db),
+):
+    with _handle(db, current):
+        return parent_tasks.deposit_points(db, current, child_id, payload)

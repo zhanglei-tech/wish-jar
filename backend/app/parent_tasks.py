@@ -1,12 +1,27 @@
 from datetime import datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.orm import Session
 
 from .config import Settings
-from .constants import ROLE_CHILD, ROLE_PARENT, TASK_DAILY
-from .models import Member, ParentTask, ParentTaskReminder, ParentTaskSubmission
-from .schemas import ParentTaskCard, ParentTaskCreate, ParentTaskOut, ParentTaskSubmissionOut, ParentTaskUpdate
+from .constants import (
+    PARENT_TASK_CREDIT,
+    PARENT_TASK_DEPOSIT_REF,
+    PARENT_TASK_SUBMISSION_REF,
+    ROLE_CHILD,
+    ROLE_PARENT,
+    TASK_DAILY,
+)
+from .models import Member, ParentTask, ParentTaskReminder, ParentTaskSubmission, PointTransaction
+from .schemas import (
+    ParentTaskCard,
+    ParentTaskCreate,
+    ParentTaskDepositBalance,
+    ParentTaskDepositCreate,
+    ParentTaskOut,
+    ParentTaskSubmissionOut,
+    ParentTaskUpdate,
+)
 from .services import _create_transaction, parse_weekdays, weekdays_to_string
 from .timeutils import as_utc, period_key, to_local, utcnow
 
@@ -161,11 +176,94 @@ def confirm(db: Session, child: Member, submission_id: int) -> ParentTaskSubmiss
     ).values(confirmed_at=now, confirmed_by_id=child.id))
     if result.rowcount != 1:
         raise ParentTaskError(409, "这条打卡已确认")
-    _create_transaction(
-        db, child.family_id, child.id, row.points, "parent_task", f"完成家长任务：{row.task_title}",
-        ref_type="parent_task_submission", ref_id=row.id, created_at=now,
-    )
     return serialize_submission(db, row, child.family_id)
+
+
+def _deposit_balances(
+    db: Session, parent: Member, child_id: int | None = None
+) -> list[ParentTaskDepositBalance]:
+    confirmed = (
+        select(
+            ParentTaskSubmission.child_id,
+            func.sum(ParentTaskSubmission.points - func.coalesce(PointTransaction.delta, 0)).label("uncredited"),
+        )
+        .join(ParentTask, ParentTask.id == ParentTaskSubmission.task_id)
+        .outerjoin(PointTransaction, and_(
+            PointTransaction.family_id == ParentTask.family_id,
+            PointTransaction.child_id == ParentTaskSubmission.child_id,
+            PointTransaction.kind == PARENT_TASK_CREDIT,
+            PointTransaction.ref_type == PARENT_TASK_SUBMISSION_REF,
+            PointTransaction.ref_id == ParentTaskSubmission.id,
+        ))
+        .where(
+            ParentTask.family_id == parent.family_id,
+            ParentTaskSubmission.assigned_parent_id == parent.id,
+            ParentTaskSubmission.confirmed_at.is_not(None),
+        )
+        .group_by(ParentTaskSubmission.child_id)
+        .subquery()
+    )
+    deposits = (
+        select(
+            PointTransaction.child_id,
+            func.sum(PointTransaction.delta).label("deposited"),
+            func.max(PointTransaction.id).label("last_deposit_id"),
+        )
+        .where(
+            PointTransaction.family_id == parent.family_id,
+            PointTransaction.kind == PARENT_TASK_CREDIT,
+            PointTransaction.ref_type == PARENT_TASK_DEPOSIT_REF,
+            PointTransaction.ref_id == parent.id,
+        )
+        .group_by(PointTransaction.child_id)
+        .subquery()
+    )
+    remaining = confirmed.c.uncredited - func.coalesce(deposits.c.deposited, 0)
+    query = (
+        select(Member.id, Member.name, remaining, deposits.c.last_deposit_id)
+        .join(confirmed, confirmed.c.child_id == Member.id)
+        .outerjoin(deposits, deposits.c.child_id == Member.id)
+        .where(Member.family_id == parent.family_id, Member.role == ROLE_CHILD, Member.is_active.is_(True))
+        .order_by(Member.id)
+    )
+    if child_id is None:
+        query = query.where(remaining > 0)
+    else:
+        query = query.where(Member.id == child_id)
+    return [
+        ParentTaskDepositBalance(
+            child_id=member_id, child_name=name, available_points=points, last_deposit_id=last_deposit_id,
+        )
+        for member_id, name, points, last_deposit_id in db.execute(query)
+    ]
+
+
+def deposit_balances(db: Session, parent: Member) -> list[ParentTaskDepositBalance]:
+    return _deposit_balances(db, parent)
+
+
+def deposit_points(
+    db: Session, parent: Member, child_id: int, payload: ParentTaskDepositCreate
+) -> ParentTaskDepositBalance:
+    child = _member(db, child_id, parent.family_id, ROLE_CHILD)
+    if not child:
+        raise ParentTaskError(404, "孩子不存在")
+    if not child.is_active:
+        raise ParentTaskError(409, "孩子账号尚未启用")
+    balances = _deposit_balances(db, parent, child.id)
+    balance = balances[0] if balances else None
+    if balance is None or balance.last_deposit_id != payload.last_deposit_id:
+        raise ParentTaskError(409, "可存入积分已更新，请查看后重新提交")
+    if payload.amount > balance.available_points:
+        raise ParentTaskError(409, "存入金额超过可存入积分")
+    transaction = _create_transaction(
+        db, parent.family_id, child.id, payload.amount, PARENT_TASK_CREDIT, "家长存入任务积分",
+        ref_type=PARENT_TASK_DEPOSIT_REF, ref_id=parent.id,
+    )
+    db.flush()
+    balance.available_points -= payload.amount
+    balance.last_deposit_id = transaction.id
+    return balance
 
 
 def current_cards(db: Session, actor: Member, settings: Settings) -> list[ParentTaskCard]:

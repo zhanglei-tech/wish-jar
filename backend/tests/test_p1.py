@@ -119,6 +119,7 @@ def test_streak_bonus_starts_on_threshold_day_and_affects_level(client):
 
     points = client.get(f"/api/points?child_id={cid}").json()
     assert points["lifetime_earned"] == 13
+    assert points["breakdown"]["own_earned"] == 13
     kinds = {row["kind"] for row in points["transactions"]}
     assert "streak_bonus" in kinds
     task_now = client.get(f"/api/tasks?child_id={cid}").json()[0]
@@ -381,10 +382,16 @@ def test_manual_and_auto_matching_on_redemption(client):
     )
     assert second_match.status_code == 200, second_match.text
 
-    client.post(
+    added = client.post(
         "/api/points/adjust",
-        json={"child_id": cid, "delta": 10, "note": "补足"},
+        json={"child_id": cid, "delta": 15, "note": "补足"},
     )
+    assert added.status_code == 200, added.text
+    deducted = client.post(
+        "/api/points/adjust",
+        json={"child_id": cid, "delta": -5, "note": "更正"},
+    )
+    assert deducted.status_code == 200, deducted.text
     login_child(client)
     requested = client.post("/api/redemptions", json={"reward_id": reward["id"]})
     assert requested.status_code == 200, requested.text
@@ -399,6 +406,9 @@ def test_manual_and_auto_matching_on_redemption(client):
     points = client.get(f"/api/points?child_id={cid}").json()
     assert points["balance"] == 0
     assert points["locked"] == 0
+    assert points["breakdown"] == {
+        "own_earned": 0, "parent_support": 0, "redemption_delta": -60, "adjustment_delta": 60,
+    }
     matches = client.get(
         f"/api/matches?child_id={cid}&reward_id={reward['id']}&include_closed=true"
     ).json()

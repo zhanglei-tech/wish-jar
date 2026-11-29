@@ -25,6 +25,9 @@ from .constants import (
     MATCH_USED,
     MATCH_VOIDED,
     MAX_LEVEL,
+    PARENT_TASK_CREDIT,
+    PARENT_TASK_DEPOSIT_REF,
+    PARENT_TASK_SUBMISSION_REF,
     REDEMPTION_APPROVED,
     REDEMPTION_FULFILLED,
     REDEMPTION_PENDING,
@@ -65,6 +68,7 @@ from .schemas import (
     GoalStageOut,
     MemberOut,
     ParentDashboard,
+    PointBreakdown,
     PointSummary,
     RedemptionOut,
     RewardOut,
@@ -171,25 +175,35 @@ def serialize_transaction(transaction: PointTransaction, contributor_name: str |
 
 def _parent_credit_owners(
     db: Session, child: Member, transactions: Sequence[PointTransaction]
-) -> dict[int, Member]:
-    refs = {
-        row.ref_id for row in transactions
-        if row.kind == "parent_task" and row.ref_type == "parent_task_submission" and row.ref_id is not None
-    }
-    if not refs:
-        return {}
-    rows = db.execute(
-        select(ParentTaskSubmission.id, Member)
-        .join(ParentTask, ParentTask.id == ParentTaskSubmission.task_id)
-        .join(Member, Member.id == ParentTaskSubmission.assigned_parent_id)
-        .where(
-            ParentTask.family_id == child.family_id,
-            ParentTaskSubmission.child_id == child.id,
-            Member.family_id == child.family_id, Member.role == ROLE_PARENT,
-            ParentTaskSubmission.id.in_(refs),
+) -> dict[tuple[str | None, int | None], Member]:
+    refs: dict[str, set[int]] = {PARENT_TASK_SUBMISSION_REF: set(), PARENT_TASK_DEPOSIT_REF: set()}
+    for row in transactions:
+        if row.kind == PARENT_TASK_CREDIT and row.ref_type in refs and row.ref_id is not None:
+            refs[row.ref_type].add(row.ref_id)
+
+    owners: dict[tuple[str | None, int | None], Member] = {}
+    if refs[PARENT_TASK_SUBMISSION_REF]:
+        rows = db.execute(
+            select(ParentTaskSubmission.id, Member)
+            .join(ParentTask, ParentTask.id == ParentTaskSubmission.task_id)
+            .join(Member, Member.id == ParentTaskSubmission.assigned_parent_id)
+            .where(
+                ParentTask.family_id == child.family_id,
+                ParentTaskSubmission.child_id == child.id,
+                Member.family_id == child.family_id,
+                Member.role == ROLE_PARENT,
+                ParentTaskSubmission.id.in_(refs[PARENT_TASK_SUBMISSION_REF]),
+            )
         )
-    )
-    return {submission_id: member for submission_id, member in rows}
+        owners.update({(PARENT_TASK_SUBMISSION_REF, submission_id): member for submission_id, member in rows})
+    if refs[PARENT_TASK_DEPOSIT_REF]:
+        parents = db.scalars(select(Member).where(
+            Member.family_id == child.family_id,
+            Member.role == ROLE_PARENT,
+            Member.id.in_(refs[PARENT_TASK_DEPOSIT_REF]),
+        ))
+        owners.update({(PARENT_TASK_DEPOSIT_REF, parent.id): parent for parent in parents})
+    return owners
 
 
 def _serialize_transactions(
@@ -201,8 +215,8 @@ def _serialize_transactions(
         contributor_name = None
         if row.kind in ("task", "streak_bonus"):
             contributor_name = child.name
-        elif row.kind == "parent_task" and row.ref_id is not None:
-            owner = owners.get(row.ref_id)
+        elif row.kind == PARENT_TASK_CREDIT:
+            owner = owners.get((row.ref_type, row.ref_id))
             contributor_name = owner.name if owner else None
         result.append(serialize_transaction(row, contributor_name))
     return result
@@ -1570,10 +1584,11 @@ def _build_contributions(
     for row in transactions:
         if row.kind in ("task", "streak_bonus"):
             points[child.id] += row.delta
-        elif row.kind == "parent_task" and row.ref_id in owners:
-            owner = owners[row.ref_id]
-            names[owner.id] = owner.name
-            points[owner.id] += row.delta
+        elif row.kind == PARENT_TASK_CREDIT:
+            owner = owners.get((row.ref_type, row.ref_id))
+            if owner is not None:
+                names[owner.id] = owner.name
+                points[owner.id] += row.delta
 
     approved_at = func.coalesce(Submission.reviewed_at, Submission.submitted_at)
     completed: Counter[int] = Counter()
@@ -1953,7 +1968,25 @@ def build_parent_dashboard(
 def build_point_summary(
     db: Session, child: Member, settings: Settings, limit: int = 50
 ) -> PointSummary:
-    balance = get_balance(db, child.id)
+    child_ledger = (
+        PointTransaction.family_id == child.family_id,
+        PointTransaction.child_id == child.id,
+    )
+    totals = {
+        kind: total
+        for kind, total in db.execute(
+            select(PointTransaction.kind, func.sum(PointTransaction.delta))
+            .where(*child_ledger)
+            .group_by(PointTransaction.kind)
+        )
+    }
+    balance = sum(totals.values())
+    breakdown = PointBreakdown(
+        own_earned=totals.get("task", 0) + totals.get("streak_bonus", 0),
+        parent_support=totals.get(PARENT_TASK_CREDIT, 0),
+        redemption_delta=totals.get("redeem", 0),
+        adjustment_delta=totals.get("adjust", 0),
+    )
     locked = get_locked_total(db, child.id)
     lifetime = get_lifetime_earned(db, child.id)
     level, level_progress, next_level_points = level_info(
@@ -1961,7 +1994,7 @@ def build_point_summary(
     )
     transactions = db.scalars(
         select(PointTransaction)
-        .where(PointTransaction.child_id == child.id)
+        .where(*child_ledger)
         .order_by(PointTransaction.created_at.desc())
         .limit(max(1, min(limit, 200)))
     ).all()
@@ -1970,6 +2003,7 @@ def build_point_summary(
         balance=balance,
         available=balance - locked,
         locked=locked,
+        breakdown=breakdown,
         lifetime_earned=lifetime,
         level=level,
         level_progress=level_progress,

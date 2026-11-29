@@ -72,7 +72,7 @@ async function confirmParentTask(submission: ParentTaskSubmission) {
   confirmingSubmissionId.value = submission.id
   try {
     const confirmed = await api.confirmParentTask(submission.id)
-    message.success(confirmed.points > 0 ? `已确认，获得 ${confirmed.points} 积分` : '家长任务已确认')
+    message.success(confirmed.points > 0 ? '已确认，积分由家长存入' : '家长任务已确认')
     await load()
   } catch (err) {
     message.error(err instanceof Error ? err.message : '确认失败，请再试一次')
@@ -266,7 +266,7 @@ async function submit(note: string, photo: File | null) {
           <div class="goal-top">
             <h3 class="goal-title">{{ submission?.task_title ?? card?.task.title }}</h3>
             <span v-if="submission || card?.status === 'todo'" class="points">
-              +{{ submission?.points ?? card?.task.points }} 积分
+              任务分值 {{ submission?.points ?? card?.task.points }} 分
             </span>
           </div>
           <p v-if="submission?.note || card?.task.description" class="goal-description">
