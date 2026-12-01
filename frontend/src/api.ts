@@ -142,6 +142,8 @@ export const api = {
     request<Task>('/tasks', { method: 'POST', json: payload }),
   updateTask: (id: number, payload: Partial<TaskPayload>) =>
     request<Task>(`/tasks/${id}`, { method: 'PATCH', json: payload }),
+  setTaskPaused: (id: number, paused: boolean) =>
+    request<Task>(`/tasks/${id}/pause`, { method: 'PUT', json: { paused } }),
 
   parentTasks: (childId?: number) =>
     request<ParentTask[]>(`/parent-tasks${query({ child_id: childId })}`),

@@ -224,6 +224,10 @@ class TaskUpdate(BaseModel):
         return days
 
 
+class TaskPauseUpdate(BaseModel):
+    paused: bool
+
+
 class TaskOut(BaseModel):
     id: int
     child_id: int
@@ -242,6 +246,7 @@ class TaskOut(BaseModel):
     streak_days: int = 0
     bonus_active: bool = False
     active: bool
+    pause_status: Literal["normal", "scheduled", "paused"] = "normal"
 
 
 class TodayTaskOut(TaskOut):

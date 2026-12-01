@@ -34,6 +34,8 @@ from .auth import (
 )
 from .backup import backup_database
 from .config import Settings
+from .db import begin_serialized_write
+from .timeutils import local_today
 from .constants import (
     GOAL_ACTIVE,
     GOAL_COMPLETED,
@@ -107,6 +109,7 @@ from .schemas import (
     SubmissionOut,
     TaskCreate,
     TaskOut,
+    TaskPauseUpdate,
     TaskUpdate,
     TransactionOut,
     WishListRequest,
@@ -149,6 +152,7 @@ from .services import (
     serialize_task,
     serialize_transaction,
     serialize_wish,
+    set_task_paused,
     submit_task,
     sync_goal_awards,
     sync_level_badges,
@@ -817,6 +821,27 @@ def update_task(
     return serialize_task(db, task, settings)
 
 
+@router.put("/tasks/{task_id}/pause", response_model=TaskOut)
+def update_task_pause(
+    task_id: int,
+    payload: TaskPauseUpdate,
+    current: Member = Depends(require_parent),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> TaskOut:
+    begin_serialized_write(db)
+    task = db.get(Task, task_id)
+    if task is None or task.family_id != current.family_id:
+        raise _not_found("任务不存在")
+    try:
+        set_task_paused(db, task, payload.paused, local_today(settings))
+    except ValueError as exc:
+        db.rollback()
+        raise _bad_request(str(exc)) from exc
+    db.commit()
+    return serialize_task(db, task, settings)
+
+
 # ---------------------------------------------------------------------------
 # Submissions and review
 # ---------------------------------------------------------------------------
@@ -849,6 +874,8 @@ def create_submission(
         raise _bad_request("备注不能超过 500 字")
     photo_path = _save_photo(photo, settings) if photo is not None else None
     try:
+        begin_serialized_write(db)
+        db.refresh(task)
         submission = submit_task(
             db, task, current, note, photo_path, settings
         )

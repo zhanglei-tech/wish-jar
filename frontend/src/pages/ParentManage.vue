@@ -716,6 +716,26 @@ async function saveTask() {
   }
 }
 
+const updatingTaskPause = ref<number | null>(null)
+
+async function toggleTaskPause(task: Task) {
+  if (updatingTaskPause.value !== null) return
+  updatingTaskPause.value = task.id
+  try {
+    const updated = await api.setTaskPaused(task.id, task.pause_status === 'normal')
+    tasks.value = tasks.value.map((row) => row.id === updated.id ? updated : row)
+    message.success(
+      updated.pause_status === 'scheduled' ? '明天起暂停，今天的打卡已保留'
+        : updated.pause_status === 'paused' ? '任务已暂停，连续奖励保留'
+          : '任务已恢复',
+    )
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : '未能更新任务暂停状态')
+  } finally {
+    updatingTaskPause.value = null
+  }
+}
+
 function weekdayLabel(days: number[]) {
   if (days.length === 7) return '每天'
   return days.map((day) => `周${weekdayOptions.find((item) => item.value === day)?.label ?? day}`).join('、')
@@ -1203,7 +1223,7 @@ onMounted(load)
           <div class="panel-head" style="margin: 0">
             <div>
               <h2>任务</h2>
-              <p class="hint">每日、每周和一次性任务</p>
+              <p class="hint">每日任务暂停时保留连续完成进度，恢复后接着算。</p>
             </div>
           </div>
           <div style="display: flex; gap: 8px; flex-wrap: wrap">
@@ -1235,8 +1255,18 @@ onMounted(load)
                   <template v-if="task.streak_days"> · 当前 {{ task.streak_days }} 天</template>
                 </template>
               </span>
+              <span v-if="task.pause_status === 'paused'">已暂停 · 连续奖励保留</span>
+              <span v-else-if="task.pause_status === 'scheduled'">明天起暂停 · 今天的打卡保留</span>
             </div>
             <div class="row-actions">
+              <n-button
+                v-if="task.task_type === 'daily' && (task.active || task.pause_status !== 'normal')"
+                class="parent-task-control"
+                tertiary
+                :loading="updatingTaskPause === task.id"
+                :disabled="updatingTaskPause !== null"
+                @click="toggleTaskPause(task)"
+              >{{ task.pause_status === 'normal' ? '暂停' : task.pause_status === 'scheduled' ? '取消暂停' : '恢复任务' }}</n-button>
               <n-button size="small" tertiary @click="openEditTask(task)">编辑</n-button>
             </div>
           </div>

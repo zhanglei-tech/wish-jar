@@ -1,4 +1,5 @@
 from datetime import date, datetime
+from typing import TypedDict
 
 from sqlalchemy import (
     Boolean,
@@ -8,6 +9,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    JSON,
     String,
     Text,
     UniqueConstraint,
@@ -124,6 +126,11 @@ class LevelThreshold(Base):
     required_points: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
+class TaskPausePeriod(TypedDict):
+    start: str
+    end: str | None
+
+
 class Task(Base):
     __tablename__ = "tasks"
 
@@ -151,6 +158,9 @@ class Task(Base):
     )
     active_weekdays: Mapped[str] = mapped_column(
         String(20), nullable=False, default=ALL_WEEKDAYS
+    )
+    pause_periods: Mapped[list[TaskPausePeriod]] = mapped_column(
+        JSON, nullable=False, default=list, server_default=text("'[]'")
     )
     streak_threshold_days: Mapped[int] = mapped_column(
         Integer, nullable=False, default=7

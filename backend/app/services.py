@@ -57,6 +57,7 @@ from .models import (
     SavingsLock,
     Submission,
     Task,
+    TaskPausePeriod,
     Wish,
     WishMatch,
 )
@@ -334,8 +335,50 @@ def weekdays_to_string(days: list[int]) -> str:
     return ",".join(str(day) for day in sorted(set(days)))
 
 
+def task_paused_on(task: Task, value: date) -> bool:
+    if task.task_type != TASK_DAILY:
+        return False
+    day = value.isoformat()
+    return any(
+        period["start"] <= day and (period["end"] is None or day < period["end"])
+        for period in task.pause_periods
+    )
+
+
+def _open_task_pause(task: Task) -> TaskPausePeriod | None:
+    if task.pause_periods and task.pause_periods[-1]["end"] is None:
+        return task.pause_periods[-1]
+    return None
+
+
+def set_task_paused(db: Session, task: Task, paused: bool, today: date) -> None:
+    if task.task_type != TASK_DAILY:
+        raise ValueError("只有每日任务可以暂停和恢复")
+    current = _open_task_pause(task)
+    day = today.isoformat()
+    if paused and current is None:
+        if not task.active:
+            raise ValueError("请先启用任务")
+        submission_id = db.scalar(
+            select(Submission.id).where(
+                Submission.task_id == task.id,
+                Submission.period_key == day,
+                Submission.status.in_((SUBMISSION_PENDING, SUBMISSION_APPROVED)),
+            )
+        )
+        start = today + timedelta(days=1) if submission_id is not None else today
+        task.pause_periods = [*task.pause_periods, {"start": start.isoformat(), "end": None}]
+    elif not paused and current is not None:
+        history = task.pause_periods[:-1]
+        if current["start"] < day:
+            history.append({**current, "end": day})
+        task.pause_periods = history
+
+
 def task_applies_on(task: Task, value: date) -> bool:
-    return value.isoweekday() in parse_weekdays(task.active_weekdays)
+    return value.isoweekday() in parse_weekdays(task.active_weekdays) and not task_paused_on(
+        task, value
+    )
 
 
 def task_streak_days(
@@ -353,27 +396,18 @@ def task_streak_days(
     if not earned:
         return 0
     cursor = upto or local_today(settings)
-    if cursor not in earned:
-        # Today may not be over yet; count the most recent applicable run.
-        if task_applies_on(task, cursor):
-            return 0
-        while cursor not in earned and cursor >= min(earned):
-            cursor -= timedelta(days=1)
-            if task_applies_on(task, cursor) and cursor in earned:
-                break
-    created = to_local(task.created_at, settings).date()
+    if upto is None and cursor not in earned:
+        cursor -= timedelta(days=1)
+    elif upto is not None and (cursor not in earned or not task_applies_on(task, cursor)):
+        return 0
+    earliest = max(min(earned), to_local(task.created_at, settings).date())
     count = 0
-    guard = 0
-    while cursor >= created and guard < 4000:
-        guard += 1
+    while cursor >= earliest:
         if task_applies_on(task, cursor):
-            if cursor in earned:
-                count += 1
-                cursor -= timedelta(days=1)
-            else:
+            if cursor not in earned:
                 break
-        else:
-            cursor -= timedelta(days=1)
+            count += 1
+        cursor -= timedelta(days=1)
     return count
 
 
@@ -381,6 +415,10 @@ def serialize_task(db: Session, task: Task, settings: Settings | None = None) ->
     goal = db.get(Goal, task.goal_id) if task.goal_id else None
     reward = db.get(Reward, task.reward_id) if task.reward_id else None
     streak = task_streak_days(db, task, settings) if settings else 0
+    pause_status = "normal"
+    current = _open_task_pause(task) if task.task_type == TASK_DAILY else None
+    if settings is not None and current is not None:
+        pause_status = "paused" if current["start"] <= local_today(settings).isoformat() else "scheduled"
     return TaskOut(
         id=task.id,
         child_id=task.child_id,
@@ -403,6 +441,7 @@ def serialize_task(db: Session, task: Task, settings: Settings | None = None) ->
             and streak >= task.streak_threshold_days
         ),
         active=task.active,
+        pause_status=pause_status,
     )
 
 
@@ -1064,13 +1103,17 @@ def submit_task(
         raise ValueError("任务已停用")
     if task.requires_photo and not photo_path:
         raise ValueError("该任务需要上传照片")
-    if not task_applies_on(task, local_today(settings)):
+    now = utcnow()
+    today = to_local(now, settings).date()
+    if task_paused_on(task, today):
+        raise ValueError("任务已暂停，恢复后才能打卡")
+    if not task_applies_on(task, today):
         raise ValueError("今天不是这个任务的适用日")
     child = db.get(Member, task.child_id)
     if child is None or child.family_id != task.family_id or not child.is_active:
         raise ValueError("任务所属孩子不可用")
 
-    key = period_key(task.task_type, settings)
+    key = period_key(task.task_type, settings, at=now)
     existing = db.scalar(
         select(Submission).where(
             Submission.task_id == task.id,
@@ -1083,7 +1126,7 @@ def submit_task(
         existing.status = SUBMISSION_PENDING
         existing.note = note
         existing.photo_path = photo_path
-        existing.submitted_at = utcnow()
+        existing.submitted_at = now
         existing.submitted_by_id = submitter.id
         existing.reviewed_by_id = None
         existing.reviewed_at = None
@@ -1101,7 +1144,7 @@ def submit_task(
             note=note,
             photo_path=photo_path,
             period_key=key,
-            submitted_at=utcnow(),
+            submitted_at=now,
         )
         db.add(submission)
         db.flush()

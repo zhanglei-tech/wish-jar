@@ -43,6 +43,12 @@ def create_engine_for(settings: Settings):
     return engine
 
 
+def begin_serialized_write(db: Session) -> None:
+    connection = db.connection()
+    if connection.dialect.name == "sqlite":
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+
+
 def create_session_factory(engine) -> sessionmaker[Session]:
     return sessionmaker(
         bind=engine,

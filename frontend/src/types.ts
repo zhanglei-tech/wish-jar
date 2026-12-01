@@ -110,6 +110,7 @@ export interface Task {
   streak_days: number
   bonus_active: boolean
   active: boolean
+  pause_status: 'normal' | 'scheduled' | 'paused'
 }
 
 export interface TodayTask extends Task {
