@@ -1270,7 +1270,7 @@ onMounted(load)
             <div class="row-actions">
               <n-button
                 v-if="task.task_type === 'daily' && (task.active || task.pause_status !== 'normal')"
-                class="parent-task-control"
+                size="small"
                 tertiary
                 :loading="updatingTaskPause === task.id"
                 :disabled="updatingTaskPause !== null"
@@ -1304,7 +1304,7 @@ onMounted(load)
                 </span>
               </div>
               <div class="row-actions">
-                <n-button class="parent-task-control" tertiary @click="openEditParentTask(task)">编辑</n-button>
+                <n-button size="small" tertiary @click="openEditParentTask(task)">编辑</n-button>
               </div>
             </div>
           </div>
