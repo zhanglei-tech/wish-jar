@@ -648,7 +648,10 @@ async function adjustPoints() {
                 <strong>{{ task.title }}</strong>
                 <span>
                   {{ task.child_name }} · +{{ task.points }} ·
-                  {{ taskTypeLabel(task.task_type) }} · {{ taskStatus(task) }}
+                  {{ taskTypeLabel(task.task_type) }}<template
+                    v-if="task.task_type === 'daily' && task.streak_days > 0"
+                  > · 已连续 {{ task.streak_days }} 天</template>
+                  · {{ taskStatus(task) }}
                 </span>
               </div>
               <n-button

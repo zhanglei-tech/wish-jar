@@ -1252,7 +1252,7 @@ onMounted(load)
                 <template v-if="task.task_type === 'daily'">
                   · {{ weekdayLabel(task.active_weekdays) }}
                   · 连续 {{ task.streak_threshold_days }} 天 +{{ task.streak_bonus_percent }}%
-                  <template v-if="task.streak_days"> · 当前 {{ task.streak_days }} 天</template>
+                  <template v-if="task.streak_days"> · 已连续 {{ task.streak_days }} 天</template>
                 </template>
               </span>
               <span v-if="task.pause_status === 'paused'">已暂停 · 连续奖励保留</span>

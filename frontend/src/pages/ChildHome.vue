@@ -235,6 +235,12 @@ async function submit(note: string, photo: File | null) {
               <span class="pill">{{ taskTypeLabel(task.task_type) }}</span>
               <span v-if="task.goal_title" class="pill teal">{{ task.goal_title }}</span>
               <span v-if="task.reward_title" class="pill amber">专属 {{ task.reward_title }}</span>
+              <span
+                v-if="task.task_type === 'daily' && task.streak_days > 0"
+                class="pill teal"
+              >
+                已连续 {{ task.streak_days }} 天
+              </span>
               <span v-if="task.bonus_active" class="pill teal">连续奖励生效</span>
               <span
                 v-else-if="task.task_type === 'daily' && task.streak_bonus_percent > 0"
