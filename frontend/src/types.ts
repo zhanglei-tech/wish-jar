@@ -180,6 +180,8 @@ export interface Submission {
   note: string
   photo_url: string | null
   period_key: string
+  completed_on: string
+  backfilled: boolean
   submitted_at: string
   reviewed_by_id: number | null
   reviewed_at: string | null

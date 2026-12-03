@@ -267,6 +267,8 @@ class SubmissionOut(BaseModel):
     note: str
     photo_url: str | None
     period_key: str
+    completed_on: date
+    backfilled: bool = False
     submitted_at: datetime
     reviewed_by_id: int | None
     reviewed_at: datetime | None
@@ -350,6 +352,12 @@ class ParentTaskSubmissionOut(BaseModel):
 
 class ReviewRequest(BaseModel):
     approve: bool
+    note: str = Field(default="", max_length=500)
+
+
+class SubmissionBackfillIn(BaseModel):
+    task_id: int
+    completed_on: date
     note: str = Field(default="", max_length=500)
 
 

@@ -2,7 +2,7 @@ import math
 import shutil
 from collections import Counter
 from collections.abc import Sequence
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from sqlalchemy import delete, func, select
@@ -381,18 +381,29 @@ def task_applies_on(task: Task, value: date) -> bool:
     )
 
 
+def submission_local_date(submission: Submission, settings: Settings) -> date:
+    """完成日期：每日任务取周期键（补卡可指定过去日期），其他任务取提交时间。"""
+    key = submission.period_key
+    if len(key) == 10 and key[4] == "-" and key[7] == "-":
+        try:
+            return date.fromisoformat(key)
+        except ValueError:
+            pass
+    return to_local(submission.submitted_at, settings).date()
+
+
 def task_streak_days(
     db: Session, task: Task, settings: Settings, upto: date | None = None
 ) -> int:
     if task.task_type != TASK_DAILY:
         return 0
     rows = db.scalars(
-        select(Submission.submitted_at).where(
+        select(Submission).where(
             Submission.task_id == task.id,
             Submission.status == SUBMISSION_APPROVED,
         )
     ).all()
-    earned = {to_local(row, settings).date() for row in rows if row is not None}
+    earned = {submission_local_date(row, settings) for row in rows}
     if not earned:
         return 0
     cursor = upto or local_today(settings)
@@ -445,10 +456,13 @@ def serialize_task(db: Session, task: Task, settings: Settings | None = None) ->
     )
 
 
-def serialize_submission(db: Session, submission: Submission) -> SubmissionOut:
+def serialize_submission(
+    db: Session, submission: Submission, settings: Settings
+) -> SubmissionOut:
     task = db.get(Task, submission.task_id)
     child = db.get(Member, submission.child_id)
     submitter = db.get(Member, submission.submitted_by_id)
+    completed_on = submission_local_date(submission, settings)
     return SubmissionOut(
         id=submission.id,
         task_id=submission.task_id,
@@ -461,6 +475,8 @@ def serialize_submission(db: Session, submission: Submission) -> SubmissionOut:
         note=submission.note,
         photo_url=submission.photo_path,
         period_key=submission.period_key,
+        completed_on=completed_on,
+        backfilled=completed_on < to_local(submission.submitted_at, settings).date(),
         submitted_at=submission.submitted_at,
         reviewed_by_id=submission.reviewed_by_id,
         reviewed_at=submission.reviewed_at,
@@ -763,12 +779,12 @@ def sync_goal_awards(
 
 def get_streak_days(db: Session, child_id: int, settings: Settings) -> int:
     rows = db.scalars(
-        select(Submission.submitted_at).where(
+        select(Submission).where(
             Submission.child_id == child_id,
             Submission.status == SUBMISSION_APPROVED,
         )
     ).all()
-    earned_dates = {to_local(row, settings).date() for row in rows if row}
+    earned_dates = {submission_local_date(row, settings) for row in rows}
     if not earned_dates:
         return 0
     cursor = local_today(settings)
@@ -1047,20 +1063,37 @@ def _approve_submission(
     submission.points_awarded = task.points
     submission.bonus_points = 0
     submission.bonus_percent = 0
+    completed_on = submission_local_date(submission, settings)
+    backfilled = completed_on < to_local(submission.submitted_at, settings).date()
+    # 补卡的积分归属完成日期而非补卡操作日，避免跨周补记时统计错周。
+    earned_at = None
+    if backfilled:
+        earned_at = (
+            to_local(submission.submitted_at, settings)
+            .replace(
+                year=completed_on.year,
+                month=completed_on.month,
+                day=completed_on.day,
+            )
+            .astimezone(timezone.utc)
+        )
+    task_note = f"完成任务：{task.title}"
+    if backfilled:
+        task_note += f"（补记 {completed_on.isoformat()}）"
     _create_transaction(
         db,
         family_id=task.family_id,
         child_id=task.child_id,
         delta=task.points,
         kind="task",
-        note=f"完成任务：{task.title}",
+        note=task_note,
         ref_type="submission",
         ref_id=submission.id,
+        created_at=earned_at,
     )
 
     db.flush()
-    submitted_local_date = to_local(submission.submitted_at, settings).date()
-    streak = task_streak_days(db, task, settings, upto=submitted_local_date)
+    streak = task_streak_days(db, task, settings, upto=completed_on)
     if (
         task.task_type == TASK_DAILY
         and task.streak_bonus_percent > 0
@@ -1079,6 +1112,7 @@ def _approve_submission(
                 note=f"连续完成奖励：{task.title}（{streak} 天）",
                 ref_type="submission",
                 ref_id=submission.id,
+                created_at=earned_at,
             )
 
     db.flush()
@@ -1152,6 +1186,75 @@ def submit_task(
     auto_approve = submitter.role == ROLE_PARENT or not child.approval_required
     if auto_approve:
         _approve_submission(db, submission, task, submitter, settings)
+    return submission
+
+
+BACKFILL_MAX_DAYS = 7
+
+
+def backfill_submission(
+    db: Session,
+    task: Task,
+    parent: Member,
+    completed_on: date,
+    note: str,
+    settings: Settings,
+) -> Submission:
+    """家长补记过去漏记的每日任务，等同代记：立即通过并入账。"""
+    if not task.active:
+        raise ValueError("任务已停用")
+    if task.task_type != TASK_DAILY:
+        raise ValueError("只有每日任务可以补卡")
+    today = local_today(settings)
+    if completed_on >= today:
+        raise ValueError("只能补记今天以前的日期")
+    if completed_on < today - timedelta(days=BACKFILL_MAX_DAYS):
+        raise ValueError(f"只能补记最近 {BACKFILL_MAX_DAYS} 天内的任务")
+    created = to_local(task.created_at, settings).date()
+    if completed_on < created:
+        raise ValueError("不能补记任务创建前的日期")
+    if not task_applies_on(task, completed_on):
+        raise ValueError("该日期不是任务的适用日或任务已暂停")
+    child = db.get(Member, task.child_id)
+    if child is None or child.family_id != task.family_id or not child.is_active:
+        raise ValueError("任务所属孩子不可用")
+
+    key = completed_on.isoformat()
+    existing = db.scalar(
+        select(Submission).where(
+            Submission.task_id == task.id,
+            Submission.period_key == key,
+        )
+    )
+    if existing is not None:
+        if existing.status != SUBMISSION_REJECTED:
+            raise ValueError("该日期已有打卡记录")
+        existing.status = SUBMISSION_PENDING
+        existing.note = note
+        existing.photo_path = None
+        existing.submitted_at = utcnow()
+        existing.submitted_by_id = parent.id
+        existing.reviewed_by_id = None
+        existing.reviewed_at = None
+        existing.review_note = ""
+        existing.points_awarded = 0
+        existing.bonus_points = 0
+        existing.bonus_percent = 0
+        submission = existing
+    else:
+        submission = Submission(
+            task_id=task.id,
+            child_id=task.child_id,
+            submitted_by_id=parent.id,
+            status=SUBMISSION_PENDING,
+            note=note,
+            photo_path=None,
+            period_key=key,
+            submitted_at=utcnow(),
+        )
+        db.add(submission)
+        db.flush()
+    _approve_submission(db, submission, task, parent, settings)
     return submission
 
 
@@ -1619,7 +1722,7 @@ def _task_expected_count(
 
 def _build_contributions(
     db: Session, child: Member, transactions: Sequence[PointTransaction],
-    start_utc: datetime, end_utc: datetime,
+    start_utc: datetime, end_utc: datetime, child_completed: int,
 ) -> list[StatsContributor]:
     owners = _parent_credit_owners(db, child, transactions)
     points: Counter[int] = Counter()
@@ -1633,12 +1736,8 @@ def _build_contributions(
                 names[owner.id] = owner.name
                 points[owner.id] += row.delta
 
-    approved_at = func.coalesce(Submission.reviewed_at, Submission.submitted_at)
     completed: Counter[int] = Counter()
-    completed[child.id] = db.scalar(select(func.count(Submission.id)).where(
-        Submission.child_id == child.id, Submission.status == SUBMISSION_APPROVED,
-        approved_at >= start_utc, approved_at < end_utc,
-    )) or 0
+    completed[child.id] = child_completed
     parent_rows = db.execute(
         select(Member.id, Member.name, func.count(ParentTaskSubmission.id))
         .join(ParentTaskSubmission, ParentTaskSubmission.assigned_parent_id == Member.id)
@@ -1731,16 +1830,16 @@ def build_stats(
     expected = sum(
         _task_expected_count(task, start, end, settings) for task in tasks
     )
-    approved = int(
-        db.scalar(
-            select(func.count(Submission.id)).where(
-                Submission.child_id == child.id,
-                Submission.status == SUBMISSION_APPROVED,
-                Submission.submitted_at >= start_utc,
-                Submission.submitted_at < end_utc,
-            )
+    approved_rows = db.scalars(
+        select(Submission).where(
+            Submission.child_id == child.id,
+            Submission.status == SUBMISSION_APPROVED,
         )
-        or 0
+    ).all()
+    approved = sum(
+        1
+        for row in approved_rows
+        if start <= submission_local_date(row, settings) <= end
     )
     rate = min(100, round(approved * 100 / expected)) if expected else 0
 
@@ -1759,7 +1858,9 @@ def build_stats(
         for redemption in redemptions
         if redemption.status in (REDEMPTION_APPROVED, REDEMPTION_FULFILLED)
     )
-    contributors = _build_contributions(db, child, transactions, start_utc, end_utc)
+    contributors = _build_contributions(
+        db, child, transactions, start_utc, end_utc, approved
+    )
     return StatsOut(
         child_id=child.id,
         child_name=child.name,
@@ -1994,7 +2095,7 @@ def build_parent_dashboard(
         family_name=get_family_name(db, parent.family_id),
         children=summaries,
         pending_submissions=[
-            serialize_submission(db, row) for row in pending_submissions
+            serialize_submission(db, row, settings) for row in pending_submissions
         ],
         pending_redemptions=[
             serialize_redemption(db, row) for row in pending_redemptions

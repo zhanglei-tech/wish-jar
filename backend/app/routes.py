@@ -106,6 +106,7 @@ from .schemas import (
     SetupRequest,
     SetupStatus,
     StatsOut,
+    SubmissionBackfillIn,
     SubmissionOut,
     TaskCreate,
     TaskOut,
@@ -119,6 +120,7 @@ from .schemas import (
 )
 from .services import (
     adjust_points,
+    backfill_submission,
     build_child_home,
     build_parent_dashboard,
     build_point_summary,
@@ -885,7 +887,36 @@ def create_submission(
         _remove_photo(photo_path, settings)
         raise _bad_request(str(exc))
     db.refresh(submission)
-    return serialize_submission(db, submission)
+    return serialize_submission(db, submission, settings)
+
+
+@router.post("/submissions/backfill", response_model=SubmissionOut)
+def backfill_submission_endpoint(
+    payload: SubmissionBackfillIn,
+    current: Member = Depends(require_parent),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> SubmissionOut:
+    task = db.get(Task, payload.task_id)
+    if task is None or task.family_id != current.family_id:
+        raise _not_found("任务不存在")
+    try:
+        begin_serialized_write(db)
+        db.refresh(task)
+        submission = backfill_submission(
+            db,
+            task,
+            current,
+            payload.completed_on,
+            payload.note.strip(),
+            settings,
+        )
+        db.commit()
+    except ValueError as exc:
+        db.rollback()
+        raise _bad_request(str(exc))
+    db.refresh(submission)
+    return serialize_submission(db, submission, settings)
 
 
 @router.get("/submissions", response_model=list[SubmissionOut])
@@ -895,6 +926,7 @@ def list_submissions(
     limit: int = Query(default=50, ge=1, le=200),
     current: Member = Depends(get_current_member),
     db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ) -> list[SubmissionOut]:
     if current.role == ROLE_CHILD:
         ids = [current.id]
@@ -917,13 +949,14 @@ def list_submissions(
     rows = db.scalars(
         stmt.order_by(Submission.submitted_at.desc()).limit(limit)
     ).all()
-    return [serialize_submission(db, row) for row in rows]
+    return [serialize_submission(db, row, settings) for row in rows]
 
 
 @router.get("/submissions/pending", response_model=list[SubmissionOut])
 def pending_submissions(
     current: Member = Depends(require_parent),
     db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
 ) -> list[SubmissionOut]:
     rows = db.scalars(
         select(Submission)
@@ -938,7 +971,7 @@ def pending_submissions(
         )
         .order_by(Submission.submitted_at)
     ).all()
-    return [serialize_submission(db, row) for row in rows]
+    return [serialize_submission(db, row, settings) for row in rows]
 
 
 @router.post("/submissions/{submission_id}/review", response_model=SubmissionOut)
@@ -969,7 +1002,7 @@ def review_submission_endpoint(
         db.rollback()
         raise _bad_request(str(exc))
     db.refresh(submission)
-    return serialize_submission(db, submission)
+    return serialize_submission(db, submission, settings)
 
 
 # ---------------------------------------------------------------------------

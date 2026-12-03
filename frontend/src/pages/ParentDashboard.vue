@@ -19,6 +19,7 @@ import type {
   Redemption,
   SavingsLock,
   Submission,
+  Task,
   TodayTask,
 } from '../types'
 import {
@@ -46,6 +47,15 @@ const quickOpen = ref(false)
 const quickTask = ref<TodayTask | null>(null)
 const quickBusy = ref(false)
 const quickLoggingId = ref<number | null>(null)
+
+const backfillOpen = ref(false)
+const backfillChildId = ref<number | null>(null)
+const backfillTaskId = ref<number | null>(null)
+const backfillTasks = ref<Task[]>([])
+const backfillDate = ref('')
+const backfillNote = ref('')
+const backfillBusy = ref(false)
+const backfillLoading = ref(false)
 
 const parentTaskOpen = ref(false)
 const parentTaskTarget = ref<ParentTaskCard | null>(null)
@@ -236,6 +246,71 @@ async function submitQuick(note: string, photo: File | null) {
     message.error(err instanceof Error ? err.message : '代记失败，请再试一次')
   } finally {
     quickBusy.value = false
+  }
+}
+
+function isoLocalDate(daysAgo: number): string {
+  const value = new Date()
+  value.setDate(value.getDate() - daysAgo)
+  const pad = (input: number) => String(input).padStart(2, '0')
+  return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`
+}
+
+const backfillMinDate = ref('')
+const backfillMaxDate = ref('')
+
+async function loadBackfillTasks() {
+  const childId = backfillChildId.value
+  backfillTasks.value = []
+  backfillTaskId.value = null
+  if (!childId) return
+  backfillLoading.value = true
+  try {
+    const rows = await api.tasks(childId)
+    if (childId !== backfillChildId.value) return
+    backfillTasks.value = rows.filter(
+      (task) => task.task_type === 'daily' && task.active,
+    )
+    backfillTaskId.value = backfillTasks.value[0]?.id ?? null
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : '任务列表加载失败')
+  } finally {
+    backfillLoading.value = false
+  }
+}
+
+function onBackfillChildChange() {
+  void loadBackfillTasks()
+}
+
+function openBackfill() {
+  backfillMinDate.value = isoLocalDate(7)
+  backfillMaxDate.value = isoLocalDate(1)
+  backfillChildId.value = dashboard.value?.children[0]?.member.id ?? null
+  backfillDate.value = backfillMaxDate.value
+  backfillNote.value = ''
+  backfillOpen.value = true
+  void loadBackfillTasks()
+}
+
+async function submitBackfill() {
+  if (!backfillTaskId.value || !backfillDate.value || backfillBusy.value) return
+  backfillBusy.value = true
+  try {
+    const result = await api.backfillTask(
+      backfillTaskId.value,
+      backfillDate.value,
+      backfillNote.value.trim(),
+    )
+    message.success(
+      `已补记 ${result.task_title}（${result.completed_on}）+${result.points_awarded} 分`,
+    )
+    backfillOpen.value = false
+    await load()
+  } catch (err) {
+    message.error(err instanceof Error ? err.message : '补卡失败，请再试一次')
+  } finally {
+    backfillBusy.value = false
   }
 }
 
@@ -556,6 +631,9 @@ async function adjustPoints() {
               <h2>今日任务 · 快速代记</h2>
               <p class="hint">点一下就能记分，家长代记立即通过</p>
             </div>
+            <n-button size="small" secondary @click="openBackfill">
+              补卡
+            </n-button>
           </div>
           <div v-if="dashboard.today_tasks.length === 0">
             <EmptyState emoji="🌤️" title="今天没有安排任务" />
@@ -678,6 +756,88 @@ async function adjustPoints() {
       :busy="quickBusy"
       @submit="submitQuick"
     />
+
+    <n-modal
+      v-model:show="backfillOpen"
+      preset="card"
+      :style="{ width: 'min(520px, 92vw)' }"
+      title="补卡 · 补记漏掉的每日任务"
+      :mask-closable="!backfillBusy"
+      :closable="!backfillBusy"
+    >
+      <div class="modal-form">
+        <p class="muted">
+          补记等同于家长代记，立即通过并计入对应日期的连续完成；只能补最近 7 天。
+        </p>
+        <div class="field">
+          <label>孩子</label>
+          <select
+            v-model="backfillChildId"
+            class="native-input"
+            :disabled="backfillBusy"
+            @change="onBackfillChildChange"
+          >
+            <option
+              v-for="child in dashboard?.children ?? []"
+              :key="child.member.id"
+              :value="child.member.id"
+            >
+              {{ child.member.avatar }} {{ child.member.name }}
+            </option>
+          </select>
+        </div>
+        <div class="field">
+          <label>任务</label>
+          <select
+            v-model="backfillTaskId"
+            class="native-input"
+            :disabled="backfillBusy || backfillLoading || !backfillTasks.length"
+          >
+            <option
+              v-for="task in backfillTasks"
+              :key="task.id"
+              :value="task.id"
+            >
+              {{ task.title }} · +{{ task.points }} 分
+            </option>
+          </select>
+          <p v-if="backfillLoading" class="hint">正在加载任务…</p>
+          <p v-else-if="!backfillTasks.length" class="hint">
+            这个孩子目前没有可补记的每日任务。
+          </p>
+        </div>
+        <div class="field">
+          <label>完成日期</label>
+          <input
+            v-model="backfillDate"
+            type="date"
+            class="native-input"
+            :min="backfillMinDate"
+            :max="backfillMaxDate"
+            :disabled="backfillBusy"
+          />
+          <p class="hint">
+            只能补记最近 7 天（不含今天）内、任务适用且未暂停的日期。
+          </p>
+        </div>
+        <div class="field">
+          <label>备注（可选）</label>
+          <n-input
+            v-model:value="backfillNote"
+            maxlength="500"
+            placeholder="例如：昨晚完成了，忘记代记"
+          />
+        </div>
+        <n-button
+          type="primary"
+          :loading="backfillBusy"
+          :disabled="!backfillTaskId || !backfillDate"
+          @click="submitBackfill"
+        >
+          确认补记
+        </n-button>
+      </div>
+    </n-modal>
 
     <n-modal
       v-model:show="parentTaskOpen"

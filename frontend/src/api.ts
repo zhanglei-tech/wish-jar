@@ -170,6 +170,11 @@ export const api = {
     if (photo) form.set('photo', photo)
     return request<Submission>('/submissions', { method: 'POST', body: form })
   },
+  backfillTask: (taskId: number, completedOn: string, note: string) =>
+    request<Submission>('/submissions/backfill', {
+      method: 'POST',
+      json: { task_id: taskId, completed_on: completedOn, note },
+    }),
   submissions: (params: {
     childId?: number
     status?: string
