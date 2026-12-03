@@ -807,27 +807,44 @@ def estimate_days(
     if remaining_points <= 0:
         return 0
     window_days = 30 if is_long_term else 14
-    cutoff = utcnow() - timedelta(days=window_days)
+    today = local_today(settings)
+    start_date = today - timedelta(days=window_days)
+    earned_points = (
+        PointTransaction.child_id == child_id,
+        PointTransaction.kind.in_(("task", "streak_bonus")),
+        PointTransaction.delta > 0,
+    )
     rows = db.execute(
         select(PointTransaction.delta, PointTransaction.created_at).where(
-            PointTransaction.child_id == child_id,
-            PointTransaction.kind.in_(("task", "streak_bonus")),
-            PointTransaction.delta > 0,
-            PointTransaction.created_at >= cutoff,
+            *earned_points,
+            PointTransaction.created_at >= local_date_start_utc(start_date, settings),
+            PointTransaction.created_at < local_date_end_utc(today, settings),
         )
-    ).all()
-    if not rows:
+    )
+    points_by_date: Counter[date] = Counter()
+    for points, earned_at in rows:
+        points_by_date[to_local(earned_at, settings).date()] += points
+
+    end_date = today - timedelta(days=1)
+    if today in points_by_date:
+        end_date = today
+        points_by_date.pop(start_date, None)
+        start_date += timedelta(days=1)
+    if len(points_by_date) < 3:
         return None
-    total = sum(int(row[0]) for row in rows)
-    earned_dates = {
-        to_local(row[1], settings).date() for row in rows if row[1] is not None
-    }
-    if total <= 0 or len(earned_dates) < 3:
-        return None
-    average = total / window_days
-    if average <= 0:
-        return None
-    return max(1, math.ceil(remaining_points / average))
+
+    if start_date not in points_by_date:
+        first_earned_at = db.scalar(
+            select(PointTransaction.created_at)
+            .where(*earned_points)
+            .order_by(PointTransaction.created_at)
+            .limit(1)
+        )
+        if first_earned_at is not None:
+            start_date = max(start_date, to_local(first_earned_at, settings).date())
+    sample_days = (end_date - start_date).days + 1
+    total = sum(points_by_date.values())
+    return (remaining_points * sample_days + total - 1) // total
 
 
 def get_week_earned(db: Session, child_id: int, settings: Settings) -> int:
