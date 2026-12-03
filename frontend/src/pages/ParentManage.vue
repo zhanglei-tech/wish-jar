@@ -9,11 +9,13 @@ import {
   useDialog,
   useMessage,
 } from 'naive-ui'
+import { useRouter } from 'vue-router'
 import { api } from '../api'
 import EmptyState from '../components/EmptyState.vue'
 import LevelBadge from '../components/LevelBadge.vue'
 import ParentNav from '../components/ParentNav.vue'
 import { levelBadgeName } from '../levels'
+import { useAuthStore } from '../stores/auth'
 import VersionLabel from '../components/VersionLabel.vue'
 import type {
   Goal,
@@ -39,8 +41,15 @@ type Tab = 'members' | 'goals' | 'tasks' | 'rewards' | 'levels'
 type StageDraft = GoalStagePayload & { badge_image_url?: string | null }
 type GoalImageTarget = 'icon' | 'badge' | StageDraft
 
+const router = useRouter()
+const auth = useAuthStore()
 const dialog = useDialog()
 const message = useMessage()
+
+async function logout() {
+  await auth.logout()
+  await router.replace({ name: 'login' })
+}
 
 const activeTab = ref<Tab>('members')
 const loading = ref(true)
@@ -2099,5 +2108,15 @@ onMounted(load)
         </div>
       </template>
     </n-modal>
+
+    <section class="panel" style="margin-top: 18px">
+      <div class="panel-head">
+        <div>
+          <h2>账号</h2>
+          <p class="muted">结束本次登录，或切换到其他家人的账号。</p>
+        </div>
+      </div>
+      <n-button block size="large" @click="logout">退出登录 / 切换账号</n-button>
+    </section>
   </main>
 </template>
