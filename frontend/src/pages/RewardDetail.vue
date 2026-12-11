@@ -11,6 +11,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { api } from '../api'
 import ChildNav from '../components/ChildNav.vue'
 import EmptyState from '../components/EmptyState.vue'
+import { taskPointsLabel } from '../taskScoring'
 import type { PointSummary, Reward } from '../types'
 import {
   formatDate,
@@ -236,7 +237,7 @@ function redeem() {
         <div class="lock-list">
           <div v-for="task in reward.linked_tasks" :key="task.id" class="lock-row">
             <span>{{ task.title }}</span>
-            <span class="pill">+{{ task.points }}</span>
+            <span class="pill">{{ taskPointsLabel(task) }}</span>
           </div>
         </div>
       </section>

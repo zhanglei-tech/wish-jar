@@ -14,7 +14,9 @@ import { api } from '../api'
 import EmptyState from '../components/EmptyState.vue'
 import LevelBadge from '../components/LevelBadge.vue'
 import ParentNav from '../components/ParentNav.vue'
+import TaskScoringEditor from '../components/TaskScoringEditor.vue'
 import { levelBadgeName } from '../levels'
+import { buildScoring, newScoringDraft, streakUnit, taskPointsLabel } from '../taskScoring'
 import { useAuthStore } from '../stores/auth'
 import VersionLabel from '../components/VersionLabel.vue'
 import type {
@@ -519,6 +521,10 @@ const editingTask = ref<Task | null>(null)
 const editingParentTask = ref<ParentTask | null>(null)
 const taskAudience = ref<Role>('child')
 const parentTaskSaving = ref(false)
+const taskSaving = ref(false)
+const scoringDraft = ref(newScoringDraft())
+const dailyStreak = reactive({ threshold: 7, percent: 25 })
+const weeklyStreak = reactive({ threshold: 7, percent: 0 })
 const taskForm = reactive({
   child_id: null as number | null,
   assigned_parent_id: null as number | null,
@@ -531,9 +537,20 @@ const taskForm = reactive({
   requires_photo: false,
   active: true,
   active_weekdays: [1, 2, 3, 4, 5, 6, 7] as number[],
-  streak_threshold_days: 7,
-  streak_bonus_percent: 25,
 })
+const streakForm = computed(() => taskForm.task_type === 'weekly' ? weeklyStreak : dailyStreak)
+
+function resetTaskScoring(task?: Task) {
+  scoringDraft.value = newScoringDraft(task?.scoring)
+  Object.assign(dailyStreak, { threshold: 7, percent: 25 })
+  Object.assign(weeklyStreak, { threshold: 7, percent: 0 })
+  if (task && task.task_type !== 'once') {
+    Object.assign(streakForm.value, {
+      threshold: task.streak_threshold_days,
+      percent: task.streak_bonus_percent,
+    })
+  }
+}
 
 const weekdayOptions = [
   { value: 1, label: '一' },
@@ -591,9 +608,8 @@ function openNewTask() {
     requires_photo: false,
     active: true,
     active_weekdays: [1, 2, 3, 4, 5, 6, 7],
-    streak_threshold_days: 7,
-    streak_bonus_percent: 25,
   })
+  resetTaskScoring()
   taskOpen.value = true
 }
 
@@ -679,14 +695,14 @@ function openEditTask(task: Task) {
     requires_photo: task.requires_photo,
     active: task.active,
     active_weekdays: [...task.active_weekdays],
-    streak_threshold_days: task.streak_threshold_days,
-    streak_bonus_percent: task.streak_bonus_percent,
   })
+  resetTaskScoring(task)
   taskOpen.value = true
 }
 
 async function saveTask() {
   if (taskAudience.value === 'parent') return saveParentTask()
+  if (taskSaving.value) return
   if (!taskForm.child_id || !taskForm.title.trim()) {
     message.warning('请选择孩子并填写任务名字')
     return
@@ -695,21 +711,39 @@ async function saveTask() {
     message.warning('至少选择一个适用星期')
     return
   }
-  const weekdays =
-    taskForm.task_type === 'daily' ? [...taskForm.active_weekdays] : [1, 2, 3, 4, 5, 6, 7]
+  const { task_type } = taskForm
+  const { threshold, percent } = streakForm.value
+  if (task_type !== 'once' && (!Number.isInteger(threshold) || threshold < 1 || threshold > 30)) {
+    return message.warning('连续完成门槛须为 1 至 30 的整数')
+  }
+  if (task_type !== 'once' && (!Number.isInteger(percent) || percent < 0 || percent > 100)) {
+    return message.warning('额外奖励比例须为 0 至 100 的整数')
+  }
+  let scoring: TaskPayload['scoring']
+  try {
+    scoring = buildScoring(scoringDraft.value)
+  } catch (err) {
+    return message.warning(err instanceof Error ? err.message : '请检查档位设置')
+  }
+  const points = Number(taskForm.points) || 0
+  if (scoring.mode === 'fixed' && (!Number.isInteger(points) || points < 0 || points > 10000)) {
+    return message.warning('积分须为 0 至 10000 的整数')
+  }
   const base = {
     goal_id: taskForm.goal_id,
     reward_id: taskForm.reward_id,
     title: taskForm.title.trim(),
     description: taskForm.description,
-    points: Number(taskForm.points) || 0,
-    task_type: taskForm.task_type,
+    points: Number.isInteger(points) && points >= 0 && points <= 10000 ? points : 0,
+    scoring,
+    task_type,
     requires_photo: taskForm.requires_photo,
     active: taskForm.active,
-    active_weekdays: weekdays,
-    streak_threshold_days: Number(taskForm.streak_threshold_days) || 7,
-    streak_bonus_percent: Number(taskForm.streak_bonus_percent) || 0,
+    active_weekdays: task_type === 'daily' ? [...taskForm.active_weekdays] : [1, 2, 3, 4, 5, 6, 7],
+    streak_threshold_days: task_type === 'once' ? 7 : threshold,
+    streak_bonus_percent: task_type === 'once' ? 0 : percent,
   }
+  taskSaving.value = true
   try {
     if (editingTask.value) {
       await api.updateTask(editingTask.value.id, base)
@@ -722,6 +756,8 @@ async function saveTask() {
     await load()
   } catch (err) {
     message.error(err instanceof Error ? err.message : '保存失败')
+  } finally {
+    taskSaving.value = false
   }
 }
 
@@ -1253,15 +1289,17 @@ onMounted(load)
             <div class="row-main">
               <strong>{{ task.title }}</strong>
               <span>
-                +{{ task.points }} 积分 · {{ taskTypeLabel(task.task_type) }}
+                {{ taskPointsLabel(task) }} · {{ taskTypeLabel(task.task_type) }}
                 · {{ task.active ? '启用' : '停用' }}
                 <template v-if="task.goal_title"> · 目标 {{ task.goal_title }}</template>
                 <template v-if="task.reward_title"> · 专属 {{ task.reward_title }}</template>
                 <template v-if="task.requires_photo"> · 需照片</template>
-                <template v-if="task.task_type === 'daily'">
-                  · {{ weekdayLabel(task.active_weekdays) }}
-                  · 连续 {{ task.streak_threshold_days }} 天 +{{ task.streak_bonus_percent }}%
-                  <template v-if="task.streak_days"> · 已连续 {{ task.streak_days }} 天</template>
+                <template v-if="task.task_type === 'daily'"> · {{ weekdayLabel(task.active_weekdays) }}</template>
+                <template v-if="task.task_type !== 'once'">
+                  <template v-if="task.streak_bonus_percent > 0">
+                    · 连续 {{ task.streak_threshold_days }} {{ streakUnit(task.task_type) }} +{{ task.streak_bonus_percent }}%
+                  </template>
+                  <template v-if="task.streak_days"> · 已连续 {{ task.streak_days }} {{ streakUnit(task.task_type) }}</template>
                 </template>
               </span>
               <span v-if="task.pause_status === 'paused'">已暂停 · 连续奖励保留</span>
@@ -1752,9 +1790,9 @@ onMounted(load)
       preset="card"
       :title="editingParentTask ? '编辑家长任务' : editingTask ? '编辑任务' : '添加任务'"
       :style="{ width: 'min(560px, 92vw)' }"
-      :mask-closable="!parentTaskSaving"
-      :close-on-esc="!parentTaskSaving"
-      :closable="taskAudience === 'child'"
+      :mask-closable="!parentTaskSaving && !taskSaving"
+      :close-on-esc="!parentTaskSaving && !taskSaving"
+      :closable="taskAudience === 'child' && !taskSaving"
     >
       <div class="modal-form">
         <div v-if="!editingTask && !editingParentTask" class="field">
@@ -1823,14 +1861,14 @@ onMounted(load)
             :maxlength="taskAudience === 'parent' ? 1000 : undefined"
           />
         </div>
-        <div class="field-row three">
-          <div class="field">
-            <label>{{ taskAudience === 'parent' ? '任务分值' : '积分' }}</label>
-            <input v-model.number="taskForm.points" type="number" min="0" :max="taskAudience === 'parent' ? 1000 : 10000" class="native-input" />
+        <div class="field-row" :class="{ three: taskAudience === 'parent' || scoringDraft.mode === 'fixed' }">
+          <div v-if="taskAudience === 'parent' || scoringDraft.mode === 'fixed'" class="field">
+            <label for="task-base-points">{{ taskAudience === 'parent' ? '任务分值' : '积分' }}</label>
+            <input id="task-base-points" v-model.number="taskForm.points" type="number" min="0" :max="taskAudience === 'parent' ? 1000 : 10000" class="native-input" />
           </div>
           <div class="field">
-            <label>周期</label>
-            <select v-model="taskForm.task_type" class="native-input" :disabled="Boolean(editingParentTask)">
+            <label for="task-period">周期</label>
+            <select id="task-period" v-model="taskForm.task_type" class="native-input" :disabled="Boolean(editingParentTask)">
               <option v-for="option in taskTypeOptions" :key="option.value" :value="option.value">
                 {{ option.label }}
               </option>
@@ -1864,36 +1902,32 @@ onMounted(load)
             只在选中的星期出现。<template v-if="taskAudience === 'child'">不选的日期不计入连续打卡，也不会中断连续。</template>
           </p>
         </div>
-        <div v-if="taskAudience === 'child' && taskForm.task_type === 'daily'" class="field-row three">
-          <div class="field">
-            <label>连续天数门槛</label>
-            <input
-              v-model.number="taskForm.streak_threshold_days"
-              type="number"
-              min="1"
-              max="30"
-              class="native-input"
-            />
+        <TaskScoringEditor v-if="taskAudience === 'child'" v-model="scoringDraft" :task-type="taskForm.task_type" />
+        <template v-if="taskAudience === 'child' && taskForm.task_type !== 'once'">
+          <div class="field-row" :class="{ three: scoringDraft.mode === 'fixed' }">
+            <div class="field">
+              <label for="task-streak-threshold">连续门槛（{{ streakUnit(taskForm.task_type) }}）</label>
+              <input id="task-streak-threshold" v-model.number="streakForm.threshold" type="number" min="1" max="30" class="native-input" />
+            </div>
+            <div class="field">
+              <label for="task-streak-percent">额外奖励 %</label>
+              <input id="task-streak-percent" v-model.number="streakForm.percent" type="number" min="0" max="100" class="native-input" />
+            </div>
+            <div v-if="scoringDraft.mode === 'fixed'" class="field">
+              <label for="task-streak-example">示例奖励</label>
+              <input
+                id="task-streak-example"
+                :value="Math.ceil((Number(taskForm.points) || 0) * (Number(streakForm.percent) || 0) / 100)"
+                class="native-input"
+                disabled
+              />
+            </div>
           </div>
-          <div class="field">
-            <label>额外奖励 %</label>
-            <input
-              v-model.number="taskForm.streak_bonus_percent"
-              type="number"
-              min="0"
-              max="100"
-              class="native-input"
-            />
-          </div>
-          <div class="field">
-            <label>示例奖励</label>
-            <input
-              :value="Math.ceil((Number(taskForm.points) || 0) * (Number(taskForm.streak_bonus_percent) || 0) / 100)"
-              class="native-input"
-              disabled
-            />
-          </div>
-        </div>
+          <p class="hint">
+            {{ taskForm.task_type === 'weekly' ? '每周最多计一次。' : '只计算适用且未暂停的日期。' }}
+            设为 0% 关闭奖励；达标后按当次基础积分计算，向上取整。
+          </p>
+        </template>
         <div v-if="taskAudience === 'child'" class="check-row">
           <div>
             <strong>需要照片凭证</strong>
@@ -1904,11 +1938,11 @@ onMounted(load)
       </div>
       <template #footer>
         <div class="modal-footer">
-          <n-button class="parent-task-control" :disabled="parentTaskSaving" @click="taskOpen = false">取消</n-button>
+          <n-button class="parent-task-control" :disabled="parentTaskSaving || taskSaving" @click="taskOpen = false">取消</n-button>
           <n-button
             class="parent-task-control"
             type="primary"
-            :loading="parentTaskSaving"
+            :loading="parentTaskSaving || taskSaving"
             :disabled="taskAudience === 'parent' && parentTasksLoading"
             @click="saveTask"
           >保存</n-button>

@@ -131,6 +131,11 @@ class TaskPausePeriod(TypedDict):
     end: str | None
 
 
+class ScoringTierSnapshot(TypedDict):
+    label: str
+    points: int
+
+
 class Task(Base):
     __tablename__ = "tasks"
 
@@ -162,6 +167,11 @@ class Task(Base):
     pause_periods: Mapped[list[TaskPausePeriod]] = mapped_column(
         JSON, nullable=False, default=list, server_default=text("'[]'")
     )
+    scoring: Mapped[dict[str, object]] = mapped_column(
+        JSON, nullable=False, default=lambda: {"mode": "fixed"},
+        server_default=text("'{\"mode\":\"fixed\"}'"),
+    )
+    streak_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     streak_threshold_days: Mapped[int] = mapped_column(
         Integer, nullable=False, default=7
     )
@@ -197,6 +207,8 @@ class Submission(Base):
     note: Mapped[str] = mapped_column(Text, nullable=False, default="")
     photo_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
     period_key: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    scoring_tier: Mapped[ScoringTierSnapshot | None] = mapped_column(JSON(none_as_null=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     submitted_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False
     )

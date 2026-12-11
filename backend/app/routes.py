@@ -35,6 +35,7 @@ from .auth import (
 from .backup import backup_database
 from .config import Settings
 from .db import begin_serialized_write
+from .task_scoring import read_scoring
 from .timeutils import local_today
 from .constants import (
     GOAL_ACTIVE,
@@ -53,6 +54,7 @@ from .constants import (
     SUBMISSION_REJECTED,
     TASK_DAILY,
     TASK_TYPES,
+    TASK_WEEKLY,
     WISH_PENDING,
 )
 from . import parent_tasks
@@ -126,6 +128,7 @@ from .services import (
     build_point_summary,
     build_stats,
     calculate_cost,
+    configure_task_scoring,
     create_manual_match,
     create_redemption,
     create_sample_data,
@@ -783,9 +786,16 @@ def create_task(
         requires_photo=payload.requires_photo,
         active_weekdays=weekdays_to_string(payload.active_weekdays),
         streak_threshold_days=payload.streak_threshold_days,
-        streak_bonus_percent=payload.streak_bonus_percent,
+        streak_bonus_percent=(
+            payload.streak_bonus_percent if payload.streak_bonus_percent is not None
+            else (25 if payload.task_type == TASK_DAILY else 0)
+        ),
         active=payload.active,
     )
+    try:
+        configure_task_scoring(task, task.task_type, payload.scoring, task.active)
+    except ValueError as exc:
+        raise _bad_request(str(exc)) from exc
     db.add(task)
     db.commit()
     db.refresh(task)
@@ -800,10 +810,12 @@ def update_task(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> TaskOut:
+    begin_serialized_write(db)
     task = db.get(Task, task_id)
     if task is None or task.family_id != current.family_id:
         raise _not_found("任务不存在")
-    data = payload.model_dump(exclude_unset=True)
+    data = payload.model_dump(exclude_unset=True, exclude={"scoring"})
+    data = {key: value for key, value in data.items() if value is not None or key in ("goal_id", "reward_id")}
     if "goal_id" in data and data["goal_id"] is not None:
         goal = db.get(Goal, data["goal_id"])
         if (
@@ -816,6 +828,16 @@ def update_task(
         _check_reward_link(db, current, data["reward_id"])
     if "active_weekdays" in data:
         data["active_weekdays"] = weekdays_to_string(data["active_weekdays"])
+    task_type = data.get("task_type", task.task_type)
+    if task_type == TASK_WEEKLY and task_type != task.task_type:
+        data.setdefault("streak_bonus_percent", 0)
+    try:
+        configure_task_scoring(
+            task, task_type, payload.scoring or read_scoring(task.scoring),
+            data.get("active", task.active),
+        )
+    except ValueError as exc:
+        raise _bad_request(str(exc)) from exc
     for key, value in data.items():
         setattr(task, key, value)
     db.commit()
@@ -854,6 +876,7 @@ def create_submission(
     task_id: int = Form(...),
     note: str = Form(default=""),
     photo: UploadFile | None = File(default=None),
+    tier_name: str | None = Form(default=None, max_length=100),
     current: Member = Depends(get_current_member),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
@@ -879,7 +902,8 @@ def create_submission(
         begin_serialized_write(db)
         db.refresh(task)
         submission = submit_task(
-            db, task, current, note, photo_path, settings
+            db, task, current, note, photo_path, settings,
+            tier_name=tier_name,
         )
         db.commit()
     except ValueError as exc:
@@ -910,6 +934,7 @@ def backfill_submission_endpoint(
             payload.completed_on,
             payload.note.strip(),
             settings,
+            tier_name=payload.tier_name,
         )
         db.commit()
     except ValueError as exc:
@@ -982,6 +1007,7 @@ def review_submission_endpoint(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> SubmissionOut:
+    begin_serialized_write(db)
     submission = db.get(Submission, submission_id)
     if submission is None or submission.child_id not in [
         member.id

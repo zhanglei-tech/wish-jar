@@ -6,10 +6,12 @@ import { api } from '../api'
 import ChildNav from '../components/ChildNav.vue'
 import EmptyState from '../components/EmptyState.vue'
 import LevelBadge from '../components/LevelBadge.vue'
+import TaskScoringDetails from '../components/TaskScoringDetails.vue'
 import TaskSubmitModal from '../components/TaskSubmitModal.vue'
 import { levelBadgeName } from '../levels'
 import WishJar from '../components/WishJar.vue'
-import type { ChildHome, ParentTaskCard, ParentTaskSubmission, TodayTask } from '../types'
+import { canLogTask, scoringFor, streakUnit } from '../taskScoring'
+import type { ChildHome, ParentTaskCard, ParentTaskSubmission, TaskSubmitOptions, TodayTask } from '../types'
 import {
   formatDateTime,
   greeting,
@@ -26,7 +28,8 @@ const loading = ref(true)
 const error = ref('')
 const submitting = ref(false)
 const showSubmit = ref(false)
-const activeTask = ref<TodayTask | null>(null)
+const activeTaskId = ref<number | null>(null)
+const activeTask = computed(() => home.value?.today_tasks.find((task) => task.id === activeTaskId.value) ?? null)
 const remindingTaskId = ref<number | null>(null)
 const confirmingSubmissionId = ref<number | null>(null)
 const parentTaskActionBusy = computed(() => remindingTaskId.value !== null || confirmingSubmissionId.value !== null)
@@ -120,6 +123,7 @@ function taskClass(task: TodayTask) {
 function statusText(task: TodayTask) {
   if (task.status === 'done') return '已存入'
   if (task.status === 'pending') return '等家长看看'
+  if (!canLogTask(task)) return '暂不可打卡'
   if (task.status === 'rejected') return '再试一次'
   return '去完成 →'
 }
@@ -132,17 +136,17 @@ function taskEmoji(task: TodayTask) {
 }
 
 function openTask(task: TodayTask) {
-  if (task.status === 'done' || task.status === 'pending') return
-  activeTask.value = task
+  if (!canLogTask(task)) return
+  activeTaskId.value = task.id
   showSubmit.value = true
 }
 
-async function submit(note: string, photo: File | null) {
-  if (!activeTask.value) return
+async function submit(note: string, photo: File | null, options: TaskSubmitOptions) {
+  if (!activeTask.value || submitting.value) return
   submitting.value = true
   try {
-    await api.submitTask(activeTask.value.id, note, photo)
-    message.success('已提交，等家长看看就有积分啦')
+    const result = await api.submitTask(activeTask.value.id, note, photo, options)
+    message.success(result.status === 'approved' ? '已完成，积分存进心愿罐啦' : '已提交，等家长看看就有积分啦')
     showSubmit.value = false
     await load()
   } catch (err) {
@@ -224,6 +228,7 @@ async function submit(note: string, photo: File | null) {
           type="button"
           class="task-card"
           :class="taskClass(task)"
+          :aria-disabled="!canLogTask(task)"
           @click="openTask(task)"
         >
           <span class="task-emoji">{{ taskEmoji(task) }}</span>
@@ -231,24 +236,26 @@ async function submit(note: string, photo: File | null) {
             <h3>{{ task.title }}</h3>
             <p>{{ task.description || '完成后就能获得积分' }}</p>
             <div class="task-meta">
-              <span class="points">+{{ task.points }} 积分</span>
+              <span v-if="!task.submitted_tier && scoringFor(task).mode === 'fixed'" class="points">+{{ task.points }} 积分</span>
               <span class="pill">{{ taskTypeLabel(task.task_type) }}</span>
               <span v-if="task.goal_title" class="pill teal">{{ task.goal_title }}</span>
               <span v-if="task.reward_title" class="pill amber">专属 {{ task.reward_title }}</span>
+              <span v-if="task.status === 'rejected' && !canLogTask(task)" class="pill amber">上次已驳回</span>
               <span
-                v-if="task.task_type === 'daily' && task.streak_days > 0"
+                v-if="task.task_type !== 'once' && task.streak_days > 0"
                 class="pill teal"
               >
-                已连续 {{ task.streak_days }} 天
+                已连续 {{ task.streak_days }} {{ streakUnit(task.task_type) }}
               </span>
               <span v-if="task.bonus_active" class="pill teal">连续奖励生效</span>
               <span
-                v-else-if="task.task_type === 'daily' && task.streak_bonus_percent > 0"
+                v-else-if="task.task_type !== 'once' && task.streak_bonus_percent > 0"
                 class="pill"
               >
-                连续 {{ task.streak_threshold_days }} 天 +{{ task.streak_bonus_percent }}%
+                连续 {{ task.streak_threshold_days }} {{ streakUnit(task.task_type) }} +{{ task.streak_bonus_percent }}%
               </span>
             </div>
+            <TaskScoringDetails :task="task" />
           </div>
           <span class="task-action">{{ statusText(task) }}</span>
         </button>

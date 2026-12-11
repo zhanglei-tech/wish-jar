@@ -38,6 +38,7 @@ from .constants import (
     SUBMISSION_PENDING,
     SUBMISSION_REJECTED,
     TASK_DAILY,
+    TASK_WEEKLY,
     WISH_LISTED,
     WISH_PENDING,
     WISH_REJECTED,
@@ -80,11 +81,13 @@ from .schemas import (
     StatsTaskRate,
     SubmissionOut,
     TaskOut,
+    TaskScoring,
     TodayTaskOut,
     TransactionOut,
     WishMatchOut,
     WishOut,
 )
+from .task_scoring import read_scoring, select_tier, validate_scoring
 from .timeutils import (
     as_utc,
     bucket_starts,
@@ -382,7 +385,9 @@ def task_applies_on(task: Task, value: date) -> bool:
 
 
 def submission_local_date(submission: Submission, settings: Settings) -> date:
-    """完成日期：每日任务取周期键（补卡可指定过去日期），其他任务取提交时间。"""
+    """Use historical completion timestamps, then the period key for new data."""
+    if submission.completed_at is not None:
+        return to_local(submission.completed_at, settings).date()
     key = submission.period_key
     if len(key) == 10 and key[4] == "-" and key[7] == "-":
         try:
@@ -392,26 +397,56 @@ def submission_local_date(submission: Submission, settings: Settings) -> date:
     return to_local(submission.submitted_at, settings).date()
 
 
+def _is_backfill(submission: Submission, settings: Settings) -> bool:
+    submitted_on = to_local(submission.submitted_at, settings).date()
+    return submission.period_key == submission_local_date(submission, settings).isoformat() and (
+        submission.period_key < submitted_on.isoformat()
+    )
+
+
+def configure_task_scoring(task: Task, task_type: str, scoring: TaskScoring, active: bool) -> None:
+    validate_scoring(task_type, scoring)
+    if task.task_type is not None and (task.task_type != task_type or task.active != active):
+        task.streak_started_at = utcnow()
+    task.scoring = scoring.model_dump()
+
+
 def task_streak_days(
     db: Session, task: Task, settings: Settings, upto: date | None = None
 ) -> int:
-    if task.task_type != TASK_DAILY:
+    if not task.active or task.task_type not in (TASK_DAILY, TASK_WEEKLY):
         return 0
-    rows = db.scalars(
-        select(Submission).where(
-            Submission.task_id == task.id,
-            Submission.status == SUBMISSION_APPROVED,
-        )
-    ).all()
-    earned = {submission_local_date(row, settings) for row in rows}
+    stmt = select(Submission).where(
+        Submission.task_id == task.id,
+        Submission.status == SUBMISSION_APPROVED,
+    )
+    if task.streak_started_at is not None:
+        stmt = stmt.where(Submission.submitted_at >= task.streak_started_at)
+    rows = db.scalars(stmt).all()
+    cursor = upto or local_today(settings)
+    if task.task_type == TASK_WEEKLY:
+        earned_weeks = {row.period_key for row in rows}
+
+        def week_key(day: date) -> str:
+            iso = day.isocalendar()
+            return f"{iso.year}-W{iso.week:02d}"
+
+        if upto is None and week_key(cursor) not in earned_weeks:
+            cursor -= timedelta(weeks=1)
+        count = 0
+        while week_key(cursor) in earned_weeks:
+            count += 1
+            cursor -= timedelta(weeks=1)
+        return count
+
+    earned = {submission_local_date(row, settings) for row in rows if row.period_key.count("-") == 2}
     if not earned:
         return 0
-    cursor = upto or local_today(settings)
     if upto is None and cursor not in earned:
         cursor -= timedelta(days=1)
     elif upto is not None and (cursor not in earned or not task_applies_on(task, cursor)):
         return 0
-    earliest = max(min(earned), to_local(task.created_at, settings).date())
+    earliest = max(min(earned), to_local(task.streak_started_at or task.created_at, settings).date())
     count = 0
     while cursor >= earliest:
         if task_applies_on(task, cursor):
@@ -447,12 +482,13 @@ def serialize_task(db: Session, task: Task, settings: Settings | None = None) ->
         streak_bonus_percent=task.streak_bonus_percent,
         streak_days=streak,
         bonus_active=(
-            task.task_type == TASK_DAILY
+            task.task_type in (TASK_DAILY, TASK_WEEKLY)
             and task.streak_bonus_percent > 0
             and streak >= task.streak_threshold_days
         ),
         active=task.active,
         pause_status=pause_status,
+        scoring=read_scoring(task.scoring),
     )
 
 
@@ -476,7 +512,9 @@ def serialize_submission(
         photo_url=submission.photo_path,
         period_key=submission.period_key,
         completed_on=completed_on,
-        backfilled=completed_on < to_local(submission.submitted_at, settings).date(),
+        backfilled=_is_backfill(submission, settings),
+        scoring_tier=submission.scoring_tier,
+        completed_at=as_utc(submission.completed_at),
         submitted_at=submission.submitted_at,
         reviewed_by_id=submission.reviewed_by_id,
         reviewed_at=submission.reviewed_at,
@@ -1077,15 +1115,17 @@ def _approve_submission(
     submission.reviewed_by_id = reviewer.id
     submission.reviewed_at = utcnow()
     submission.review_note = note
-    submission.points_awarded = task.points
+    tier = submission.scoring_tier
+    base_points = tier["points"] if tier is not None else task.points
+    submission.points_awarded = base_points
     submission.bonus_points = 0
     submission.bonus_percent = 0
     completed_on = submission_local_date(submission, settings)
-    backfilled = completed_on < to_local(submission.submitted_at, settings).date()
+    backfilled = _is_backfill(submission, settings)
     # 补卡的积分归属完成日期而非补卡操作日，避免跨周补记时统计错周。
     earned_at = None
     if backfilled:
-        earned_at = (
+        earned_at = as_utc(submission.completed_at) or (
             to_local(submission.submitted_at, settings)
             .replace(
                 year=completed_on.year,
@@ -1095,13 +1135,15 @@ def _approve_submission(
             .astimezone(timezone.utc)
         )
     task_note = f"完成任务：{task.title}"
+    if tier is not None:
+        task_note += f" · {tier['label']}"
     if backfilled:
         task_note += f"（补记 {completed_on.isoformat()}）"
     _create_transaction(
         db,
         family_id=task.family_id,
         child_id=task.child_id,
-        delta=task.points,
+        delta=base_points,
         kind="task",
         note=task_note,
         ref_type="submission",
@@ -1110,13 +1152,10 @@ def _approve_submission(
     )
 
     db.flush()
-    streak = task_streak_days(db, task, settings, upto=completed_on)
-    if (
-        task.task_type == TASK_DAILY
-        and task.streak_bonus_percent > 0
-        and streak >= task.streak_threshold_days
-    ):
-        bonus = math.ceil(task.points * task.streak_bonus_percent / 100)
+    can_earn_bonus = task.task_type in (TASK_DAILY, TASK_WEEKLY) and task.streak_bonus_percent > 0
+    streak = task_streak_days(db, task, settings, upto=completed_on) if can_earn_bonus else 0
+    if streak >= task.streak_threshold_days:
+        bonus = math.ceil(base_points * task.streak_bonus_percent / 100)
         if bonus > 0:
             submission.bonus_points = bonus
             submission.bonus_percent = task.streak_bonus_percent
@@ -1126,7 +1165,7 @@ def _approve_submission(
                 child_id=task.child_id,
                 delta=bonus,
                 kind="streak_bonus",
-                note=f"连续完成奖励：{task.title}（{streak} 天）",
+                note=f"连续完成奖励：{task.title}（{streak} {'天' if task.task_type == TASK_DAILY else '周'}）",
                 ref_type="submission",
                 ref_id=submission.id,
                 created_at=earned_at,
@@ -1142,6 +1181,50 @@ def _approve_submission(
             sync_goal_awards(db, goal, settings)
 
 
+def _record_submission(
+    db: Session,
+    task: Task,
+    submitter: Member,
+    key: str,
+    now: datetime,
+    note: str,
+    photo_path: str | None,
+    scoring: TaskScoring,
+    tier_name: str | None,
+    *,
+    duplicate_message: str = "该任务本周期已提交",
+) -> Submission:
+    submission = db.scalar(
+        select(Submission).where(
+            Submission.task_id == task.id,
+            Submission.period_key == key,
+        )
+    )
+    if submission is not None and submission.status != SUBMISSION_REJECTED:
+        raise ValueError(duplicate_message)
+    tier = select_tier(scoring, tier_name)
+    if submission is None:
+        submission = Submission(task_id=task.id, child_id=task.child_id, period_key=key)
+        db.add(submission)
+    submission.status = SUBMISSION_PENDING
+    submission.submitted_by_id = submitter.id
+    submission.submitted_at = now
+    submission.note = note
+    submission.photo_path = photo_path
+    submission.scoring_tier = {"label": tier.name, "points": tier.points} if tier is not None else None
+    # completed_at is retained only for historical timed submissions. New
+    # submissions use the period key and do not accept a completion time.
+    submission.completed_at = None
+    submission.reviewed_by_id = None
+    submission.reviewed_at = None
+    submission.review_note = ""
+    submission.points_awarded = 0
+    submission.bonus_points = 0
+    submission.bonus_percent = 0
+    db.flush()
+    return submission
+
+
 def submit_task(
     db: Session,
     task: Task,
@@ -1149,6 +1232,8 @@ def submit_task(
     note: str,
     photo_path: str | None,
     settings: Settings,
+    *,
+    tier_name: str | None = None,
 ) -> Submission:
     if not task.active:
         raise ValueError("任务已停用")
@@ -1165,43 +1250,12 @@ def submit_task(
         raise ValueError("任务所属孩子不可用")
 
     key = period_key(task.task_type, settings, at=now)
-    existing = db.scalar(
-        select(Submission).where(
-            Submission.task_id == task.id,
-            Submission.period_key == key,
-        )
-    )
-    if existing is not None:
-        if existing.status != SUBMISSION_REJECTED:
-            raise ValueError("该任务本周期已提交")
-        existing.status = SUBMISSION_PENDING
-        existing.note = note
-        existing.photo_path = photo_path
-        existing.submitted_at = now
-        existing.submitted_by_id = submitter.id
-        existing.reviewed_by_id = None
-        existing.reviewed_at = None
-        existing.review_note = ""
-        existing.points_awarded = 0
-        existing.bonus_points = 0
-        existing.bonus_percent = 0
-        submission = existing
-    else:
-        submission = Submission(
-            task_id=task.id,
-            child_id=task.child_id,
-            submitted_by_id=submitter.id,
-            status=SUBMISSION_PENDING,
-            note=note,
-            photo_path=photo_path,
-            period_key=key,
-            submitted_at=now,
-        )
-        db.add(submission)
-        db.flush()
+    scoring = read_scoring(task.scoring)
 
-    auto_approve = submitter.role == ROLE_PARENT or not child.approval_required
-    if auto_approve:
+    submission = _record_submission(
+        db, task, submitter, key, now, note, photo_path, scoring, tier_name
+    )
+    if submitter.role == ROLE_PARENT or not child.approval_required:
         _approve_submission(db, submission, task, submitter, settings)
     return submission
 
@@ -1216,6 +1270,8 @@ def backfill_submission(
     completed_on: date,
     note: str,
     settings: Settings,
+    *,
+    tier_name: str | None = None,
 ) -> Submission:
     """家长补记过去漏记的每日任务，等同代记：立即通过并入账。"""
     if not task.active:
@@ -1236,41 +1292,11 @@ def backfill_submission(
     if child is None or child.family_id != task.family_id or not child.is_active:
         raise ValueError("任务所属孩子不可用")
 
-    key = completed_on.isoformat()
-    existing = db.scalar(
-        select(Submission).where(
-            Submission.task_id == task.id,
-            Submission.period_key == key,
-        )
+    scoring = read_scoring(task.scoring)
+    submission = _record_submission(
+        db, task, parent, completed_on.isoformat(), utcnow(), note, None, scoring,
+        tier_name, duplicate_message="该日期已有打卡记录",
     )
-    if existing is not None:
-        if existing.status != SUBMISSION_REJECTED:
-            raise ValueError("该日期已有打卡记录")
-        existing.status = SUBMISSION_PENDING
-        existing.note = note
-        existing.photo_path = None
-        existing.submitted_at = utcnow()
-        existing.submitted_by_id = parent.id
-        existing.reviewed_by_id = None
-        existing.reviewed_at = None
-        existing.review_note = ""
-        existing.points_awarded = 0
-        existing.bonus_points = 0
-        existing.bonus_percent = 0
-        submission = existing
-    else:
-        submission = Submission(
-            task_id=task.id,
-            child_id=task.child_id,
-            submitted_by_id=parent.id,
-            status=SUBMISSION_PENDING,
-            note=note,
-            photo_path=None,
-            period_key=key,
-            submitted_at=utcnow(),
-        )
-        db.add(submission)
-        db.flush()
     _approve_submission(db, submission, task, parent, settings)
     return submission
 
@@ -1927,11 +1953,12 @@ def get_today_tasks(
         .order_by(Task.created_at)
     ).all()
     result: list[TodayTaskOut] = []
-    today = local_today(settings)
+    now = utcnow()
+    local = to_local(now, settings)
     for task in tasks:
-        if not task_applies_on(task, today):
+        if not task_applies_on(task, local.date()):
             continue
-        key = period_key(task.task_type, settings)
+        key = period_key(task.task_type, settings, at=now)
         submission = db.scalar(
             select(Submission).where(
                 Submission.task_id == task.id,
@@ -1951,6 +1978,7 @@ def get_today_tasks(
                 child_name=child.name,
                 status=_submission_status(submission),
                 submission_id=submission.id if submission else None,
+                submitted_tier=submission.scoring_tier if submission else None,
             )
         )
     return result
@@ -2110,6 +2138,7 @@ def build_parent_dashboard(
 
     return ParentDashboard(
         family_name=get_family_name(db, parent.family_id),
+        timezone=settings.timezone,
         children=summaries,
         pending_submissions=[
             serialize_submission(db, row, settings) for row in pending_submissions
@@ -2241,6 +2270,7 @@ def create_sample_data(
                 description="周末的安静阅读时间。",
                 points=15,
                 task_type="weekly",
+                streak_bonus_percent=0,
             ),
             Task(
                 family_id=family_id,

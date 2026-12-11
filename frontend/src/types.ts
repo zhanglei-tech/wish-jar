@@ -92,6 +92,23 @@ export interface Badge {
   awarded_at: string
 }
 
+export type TaskScoring =
+  | { mode: 'fixed' }
+  | { mode: 'manual'; tiers: { name: string; points: number }[] }
+
+export interface ScoringTier {
+  label: string
+  points: number
+}
+
+export interface TaskSubmitOptions {
+  tier_name?: string
+}
+
+export interface TaskBackfillOptions {
+  tier_name?: string
+}
+
 export interface Task {
   id: number
   child_id: number
@@ -111,12 +128,14 @@ export interface Task {
   bonus_active: boolean
   active: boolean
   pause_status: 'normal' | 'scheduled' | 'paused'
+  scoring: TaskScoring
 }
 
 export interface TodayTask extends Task {
   child_name: string
   status: TaskStatus
   submission_id: number | null
+  submitted_tier: ScoringTier | null
 }
 
 export interface ParentTaskPayload {
@@ -189,6 +208,7 @@ export interface Submission {
   points_awarded: number
   bonus_points: number
   bonus_percent: number
+  scoring_tier: ScoringTier | null
 }
 
 export interface Transaction {
@@ -392,6 +412,7 @@ export interface ChildSummary {
 
 export interface ParentDashboard {
   family_name: string
+  timezone?: string
   children: ChildSummary[]
   pending_submissions: Submission[]
   pending_redemptions: Redemption[]
@@ -458,6 +479,7 @@ export interface TaskPayload {
   active_weekdays: number[]
   streak_threshold_days: number
   streak_bonus_percent: number
+  scoring: TaskScoring
   active: boolean
 }
 

@@ -27,7 +27,9 @@ import type {
   StatsPeriod,
   Submission,
   Task,
+  TaskBackfillOptions,
   TaskPayload,
+  TaskSubmitOptions,
   Transaction,
   VersionInfo,
   Wish,
@@ -163,17 +165,18 @@ export const api = {
       json: { amount, last_deposit_id: lastDepositId },
     }),
 
-  submitTask: (taskId: number, note: string, photo?: File | null) => {
+  submitTask: (taskId: number, note: string, photo?: File | null, options: TaskSubmitOptions = {}) => {
     const form = new FormData()
     form.set('task_id', String(taskId))
     form.set('note', note)
     if (photo) form.set('photo', photo)
+    if (options.tier_name) form.set('tier_name', options.tier_name)
     return request<Submission>('/submissions', { method: 'POST', body: form })
   },
-  backfillTask: (taskId: number, completedOn: string, note: string) =>
+  backfillTask: (taskId: number, completedOn: string, note: string, options: TaskBackfillOptions = {}) =>
     request<Submission>('/submissions/backfill', {
       method: 'POST',
-      json: { task_id: taskId, completed_on: completedOn, note },
+      json: { task_id: taskId, completed_on: completedOn, note, ...options },
     }),
   submissions: (params: {
     childId?: number

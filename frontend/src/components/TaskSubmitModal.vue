@@ -1,22 +1,26 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { NButton, NInput, NModal } from 'naive-ui'
-import type { TodayTask } from '../types'
+import TaskScoringDetails from './TaskScoringDetails.vue'
+import { canLogTask, scoringFor } from '../taskScoring'
+import type { TaskSubmitOptions, TodayTask } from '../types'
 
 const props = withDefaults(
   defineProps<{
     show: boolean
     task: TodayTask | null
     busy?: boolean
+    parent?: boolean
   }>(),
   {
     busy: false,
+    parent: false,
   },
 )
 
 const emit = defineEmits<{
   'update:show': [value: boolean]
-  submit: [note: string, photo: File | null]
+  submit: [note: string, photo: File | null, options: TaskSubmitOptions]
 }>()
 
 const note = ref('')
@@ -24,10 +28,16 @@ const photo = ref<File | null>(null)
 const photoName = ref('')
 const fileError = ref('')
 const fileInput = ref<HTMLInputElement | null>(null)
+const tierName = ref('')
+const scoring = computed(() => props.task ? scoringFor(props.task) : null)
 
-const canSubmit = computed(
-  () => !props.busy && (!props.task?.requires_photo || photo.value !== null),
-)
+const canSubmit = computed(() => {
+  const task = props.task
+  if (props.busy || !task || !canLogTask(task)) return false
+  if (task.requires_photo && !photo.value) return false
+  if (scoring.value?.mode === 'manual' && !scoring.value.tiers.some((tier) => tier.name === tierName.value)) return false
+  return true
+})
 
 watch(
   () => props.show,
@@ -37,8 +47,10 @@ watch(
       photo.value = null
       photoName.value = ''
       fileError.value = ''
+      tierName.value = ''
     }
   },
+  { immediate: true },
 )
 
 function handleShow(value: boolean) {
@@ -77,7 +89,9 @@ function onFileChange(event: Event) {
 
 function submit() {
   if (!canSubmit.value) return
-  emit('submit', note.value.trim(), photo.value)
+  const options: TaskSubmitOptions = {}
+  if (scoring.value?.mode === 'manual') options.tier_name = tierName.value
+  emit('submit', note.value.trim(), photo.value, options)
 }
 </script>
 
@@ -93,11 +107,25 @@ function submit() {
     <div class="modal-form">
       <div class="form-heading">
         <h2>{{ props.task?.title || '记录完成' }}</h2>
-        <p v-if="props.task">
-          完成后可获得
-          <strong>+{{ props.task.points }} 积分</strong>
+        <p v-if="props.task && scoring?.mode === 'fixed'">
+          完成后可获得 <strong>+{{ props.task.points }} 积分</strong>
           <span v-if="props.task.requires_photo"> · 需要一张照片凭证</span>
         </p>
+        <p v-else-if="scoring?.mode === 'manual'" class="hint">
+          请按这次完成情况手动选择一档，提交后将按所选档位审核。
+        </p>
+        <TaskScoringDetails v-if="props.task" :task="props.task" />
+      </div>
+
+      <div v-if="scoring?.mode === 'manual'" class="field">
+        <label for="task-submit-tier">完成档位</label>
+        <select id="task-submit-tier" v-model="tierName" class="native-input" :disabled="props.busy">
+          <option value="" disabled>请选择一档</option>
+          <option v-for="tier in scoring.tiers" :key="tier.name" :value="tier.name">
+            {{ tier.name }} · {{ tier.points }} 分
+          </option>
+        </select>
+        <p v-if="tierName" class="hint">本次将按“{{ tierName }} · {{ scoring.tiers.find((tier) => tier.name === tierName)?.points }} 分”提交。</p>
       </div>
 
       <div class="field">

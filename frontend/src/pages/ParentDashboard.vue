@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import {
   NButton,
   NInput,
@@ -11,7 +11,12 @@ import {
 import { api, ApiError } from '../api'
 import EmptyState from '../components/EmptyState.vue'
 import ParentNav from '../components/ParentNav.vue'
+import TaskScoringDetails from '../components/TaskScoringDetails.vue'
 import TaskSubmitModal from '../components/TaskSubmitModal.vue'
+import {
+  canLogTask, defaultFamilyTimezone, familyDateTime, offsetCalendarDate,
+  scoringFor, streakUnit, taskPointsLabel, tierPointsLabel,
+} from '../taskScoring'
 import type {
   ParentDashboard,
   ParentTaskCard,
@@ -20,6 +25,7 @@ import type {
   SavingsLock,
   Submission,
   Task,
+  TaskSubmitOptions,
   TodayTask,
 } from '../types'
 import {
@@ -33,6 +39,7 @@ const dialog = useDialog()
 const message = useMessage()
 
 const dashboard = ref<ParentDashboard | null>(null)
+const familyTimezone = computed(() => dashboard.value?.timezone ?? defaultFamilyTimezone)
 const loading = ref(true)
 const error = ref('')
 
@@ -44,7 +51,8 @@ const reviewNote = ref('')
 const reviewBusy = ref(false)
 
 const quickOpen = ref(false)
-const quickTask = ref<TodayTask | null>(null)
+const quickTaskId = ref<number | null>(null)
+const quickTask = computed(() => dashboard.value?.today_tasks.find((task) => task.id === quickTaskId.value) ?? null)
 const quickBusy = ref(false)
 const quickLoggingId = ref<number | null>(null)
 
@@ -56,6 +64,13 @@ const backfillDate = ref('')
 const backfillNote = ref('')
 const backfillBusy = ref(false)
 const backfillLoading = ref(false)
+const backfillTierName = ref('')
+const backfillTask = computed(() => backfillTasks.value.find((task) => task.id === backfillTaskId.value))
+const backfillScoring = computed(() => backfillTask.value ? scoringFor(backfillTask.value) : null)
+
+watch(backfillTaskId, () => {
+  backfillTierName.value = ''
+})
 
 const parentTaskOpen = ref(false)
 const parentTaskTarget = ref<ParentTaskCard | null>(null)
@@ -215,18 +230,24 @@ async function submitReview() {
   }
 }
 
+async function recordQuick(task: TodayTask, note: string, photo?: File | null, options?: TaskSubmitOptions) {
+  const result = await api.submitTask(task.id, note || '家长代记', photo, options)
+  const bonus = result.bonus_points > 0 ? `（另有连续奖励 ${result.bonus_points} 分）` : ''
+  message.success(`已为 ${task.child_name} 记上 ${result.points_awarded} 分${bonus}`)
+  quickOpen.value = false
+  await load()
+}
+
 async function quickLog(task: TodayTask) {
-  if (task.status === 'done' || task.status === 'pending') return
-  if (task.requires_photo) {
-    quickTask.value = task
+  if (!canLogTask(task) || quickLoggingId.value !== null) return
+  if (task.requires_photo || scoringFor(task).mode !== 'fixed') {
+    quickTaskId.value = task.id
     quickOpen.value = true
     return
   }
   quickLoggingId.value = task.id
   try {
-    await api.submitTask(task.id, '家长代记')
-    message.success(`已为 ${task.child_name} 记上 ${task.points} 分`)
-    await load()
+    await recordQuick(task, '家长代记')
   } catch (err) {
     message.error(err instanceof Error ? err.message : '代记失败，请再试一次')
   } finally {
@@ -234,14 +255,11 @@ async function quickLog(task: TodayTask) {
   }
 }
 
-async function submitQuick(note: string, photo: File | null) {
-  if (!quickTask.value) return
+async function submitQuick(note: string, photo: File | null, options: TaskSubmitOptions) {
+  if (!quickTask.value || quickBusy.value) return
   quickBusy.value = true
   try {
-    await api.submitTask(quickTask.value.id, note || '家长代记', photo)
-    message.success(`已为 ${quickTask.value.child_name} 记上 ${quickTask.value.points} 分`)
-    quickOpen.value = false
-    await load()
+    await recordQuick(quickTask.value, note, photo, options)
   } catch (err) {
     message.error(err instanceof Error ? err.message : '代记失败，请再试一次')
   } finally {
@@ -249,15 +267,14 @@ async function submitQuick(note: string, photo: File | null) {
   }
 }
 
-function isoLocalDate(daysAgo: number): string {
-  const value = new Date()
-  value.setDate(value.getDate() - daysAgo)
-  const pad = (input: number) => String(input).padStart(2, '0')
-  return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`
-}
-
 const backfillMinDate = ref('')
 const backfillMaxDate = ref('')
+const canBackfill = computed(() => {
+  if (backfillBusy.value || backfillLoading.value || !backfillTask.value) return false
+  if (!backfillDate.value || backfillDate.value < backfillMinDate.value || backfillDate.value > backfillMaxDate.value) return false
+  if (backfillScoring.value?.mode === 'manual') return Boolean(backfillTierName.value)
+  return true
+})
 
 async function loadBackfillTasks() {
   const childId = backfillChildId.value
@@ -275,7 +292,7 @@ async function loadBackfillTasks() {
   } catch (err) {
     message.error(err instanceof Error ? err.message : '任务列表加载失败')
   } finally {
-    backfillLoading.value = false
+    if (childId === backfillChildId.value) backfillLoading.value = false
   }
 }
 
@@ -284,23 +301,29 @@ function onBackfillChildChange() {
 }
 
 function openBackfill() {
-  backfillMinDate.value = isoLocalDate(7)
-  backfillMaxDate.value = isoLocalDate(1)
+  const today = familyDateTime(familyTimezone.value).slice(0, 10)
+  backfillMinDate.value = offsetCalendarDate(today, -7)
+  backfillMaxDate.value = offsetCalendarDate(today, -1)
   backfillChildId.value = dashboard.value?.children[0]?.member.id ?? null
   backfillDate.value = backfillMaxDate.value
   backfillNote.value = ''
+  backfillTierName.value = ''
   backfillOpen.value = true
   void loadBackfillTasks()
 }
 
 async function submitBackfill() {
-  if (!backfillTaskId.value || !backfillDate.value || backfillBusy.value) return
+  if (!canBackfill.value || !backfillTask.value) return
+  const options = backfillScoring.value?.mode === 'manual'
+    ? { tier_name: backfillTierName.value }
+    : {}
   backfillBusy.value = true
   try {
     const result = await api.backfillTask(
-      backfillTaskId.value,
+      backfillTask.value.id,
       backfillDate.value,
       backfillNote.value.trim(),
+      options,
     )
     message.success(
       `已补记 ${result.task_title}（${result.completed_on}）+${result.points_awarded} 分`,
@@ -472,7 +495,8 @@ async function adjustPoints() {
                 {{ submission.child_name }} ·
                 {{ formatDateTime(submission.submitted_at) }}
               </p>
-              <p v-if="submission.note">“{{ submission.note }}”</p>
+              <p v-if="submission.scoring_tier" class="review-tier">提交档位：{{ tierPointsLabel(submission.scoring_tier) }}</p>
+                      <p v-if="submission.note">“{{ submission.note }}”</p>
               <img
                 v-if="submission.photo_url"
                 :src="submission.photo_url"
@@ -629,7 +653,7 @@ async function adjustPoints() {
           <div class="panel-head">
             <div>
               <h2>今日任务 · 快速代记</h2>
-              <p class="hint">点一下就能记分，家长代记立即通过</p>
+              <p class="hint">家长代记立即通过，分档任务按当次档位记分</p>
             </div>
             <n-button size="small" secondary @click="openBackfill">
               补卡
@@ -644,22 +668,27 @@ async function adjustPoints() {
               :key="task.id"
               class="quick-card"
             >
-              <div>
+              <div class="quick-task-main">
                 <strong>{{ task.title }}</strong>
                 <span>
-                  {{ task.child_name }} · +{{ task.points }} ·
-                  {{ taskTypeLabel(task.task_type) }}<template
-                    v-if="task.task_type === 'daily' && task.streak_days > 0"
-                  > · 已连续 {{ task.streak_days }} 天</template>
-                  · {{ taskStatus(task) }}
+                  {{ task.child_name }} · {{ taskTypeLabel(task.task_type) }}
+                  <template v-if="!task.submitted_tier && scoringFor(task).mode === 'fixed'"> · +{{ task.points }} 分</template>
+                  <template v-if="task.task_type !== 'once' && task.streak_days > 0">
+                    · 已连续 {{ task.streak_days }} {{ streakUnit(task.task_type) }}
+                  </template>
+                  <template v-if="task.bonus_active"> · 连续奖励生效</template>
+                  <template v-if="task.status === 'rejected'"> · 上次已驳回</template>
                 </span>
+                <TaskScoringDetails :task="task" />
               </div>
               <n-button
-                v-if="task.status === 'todo' || task.status === 'rejected'"
+                v-if="canLogTask(task)"
+                class="parent-task-control"
                 size="small"
                 type="primary"
                 secondary
                 :loading="quickLoggingId === task.id"
+                :disabled="quickLoggingId !== null && quickLoggingId !== task.id"
                 @click="quickLog(task)"
               >
                 代记
@@ -757,6 +786,8 @@ async function adjustPoints() {
       v-model:show="quickOpen"
       :task="quickTask"
       :busy="quickBusy"
+      :timezone="familyTimezone"
+      parent
       @submit="submitQuick"
     />
 
@@ -801,7 +832,7 @@ async function adjustPoints() {
               :key="task.id"
               :value="task.id"
             >
-              {{ task.title }} · +{{ task.points }} 分
+              {{ task.title }} · {{ taskPointsLabel(task) }}
             </option>
           </select>
           <p v-if="backfillLoading" class="hint">正在加载任务…</p>
@@ -823,6 +854,15 @@ async function adjustPoints() {
             只能补记最近 7 天（不含今天）内、任务适用且未暂停的日期。
           </p>
         </div>
+        <div v-if="backfillScoring?.mode === 'manual'" class="field">
+          <label for="backfill-tier">完成档位</label>
+          <select id="backfill-tier" v-model="backfillTierName" class="native-input" :disabled="backfillBusy" required>
+            <option value="" disabled>请选择一档</option>
+            <option v-for="tier in backfillScoring.tiers" :key="tier.name" :value="tier.name">
+              {{ tier.name }} · {{ tier.points }} 分
+            </option>
+          </select>
+        </div>
         <div class="field">
           <label>备注（可选）</label>
           <n-input
@@ -834,7 +874,7 @@ async function adjustPoints() {
         <n-button
           type="primary"
           :loading="backfillBusy"
-          :disabled="!backfillTaskId || !backfillDate"
+          :disabled="!canBackfill"
           @click="submitBackfill"
         >
           确认补记
@@ -928,6 +968,11 @@ async function adjustPoints() {
         <p class="muted" style="font-size: 13px">
           {{ targetTitle(reviewTarget) }}
         </p>
+        <template v-if="reviewTarget && 'task_title' in reviewTarget">
+          <p v-if="reviewTarget.scoring_tier" class="review-tier">
+            提交档位：{{ tierPointsLabel(reviewTarget.scoring_tier) }}（按提交时的档位审核）
+          </p>
+        </template>
         <div class="field">
           <label>评语（可选）</label>
           <n-input
@@ -959,6 +1004,10 @@ async function adjustPoints() {
 </template>
 
 <style scoped>
+.quick-card { flex-wrap: wrap; }
+.quick-task-main { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }
+.review-tier { color: var(--teal); font-weight: 700; overflow-wrap: anywhere; }
+
 .deposit-list {
   margin-bottom: 12px;
 }

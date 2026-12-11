@@ -169,6 +169,31 @@ class GoalOut(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+TierName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+
+
+class FixedScoring(BaseModel):
+    mode: Literal["fixed"] = "fixed"
+
+
+class ManualTier(BaseModel):
+    name: TierName
+    points: int = Field(ge=0, le=1000)
+
+
+class ManualScoring(BaseModel):
+    mode: Literal["manual"]
+    tiers: list[ManualTier] = Field(min_length=1)
+
+
+TaskScoring = Annotated[FixedScoring | ManualScoring, Field(discriminator="mode")]
+
+
+class ScoringTierOut(BaseModel):
+    label: str
+    points: int
+
+
 class TaskCreate(BaseModel):
     child_id: int
     goal_id: int | None = None
@@ -184,7 +209,8 @@ class TaskCreate(BaseModel):
         max_length=7,
     )
     streak_threshold_days: int = Field(default=7, ge=1, le=30)
-    streak_bonus_percent: int = Field(default=25, ge=0, le=100)
+    streak_bonus_percent: int | None = Field(default=None, ge=0, le=100)
+    scoring: TaskScoring = Field(default_factory=FixedScoring)
     active: bool = True
 
     @field_validator("active_weekdays")
@@ -209,6 +235,7 @@ class TaskUpdate(BaseModel):
     active_weekdays: list[int] | None = Field(default=None, min_length=1, max_length=7)
     streak_threshold_days: int | None = Field(default=None, ge=1, le=30)
     streak_bonus_percent: int | None = Field(default=None, ge=0, le=100)
+    scoring: TaskScoring | None = None
     active: bool | None = None
 
     @field_validator("active_weekdays")
@@ -247,12 +274,14 @@ class TaskOut(BaseModel):
     bonus_active: bool = False
     active: bool
     pause_status: Literal["normal", "scheduled", "paused"] = "normal"
+    scoring: TaskScoring = Field(default_factory=FixedScoring)
 
 
 class TodayTaskOut(TaskOut):
     child_name: str
     status: TaskStatus
     submission_id: int | None
+    submitted_tier: ScoringTierOut | None = None
 
 
 class SubmissionOut(BaseModel):
@@ -276,6 +305,8 @@ class SubmissionOut(BaseModel):
     points_awarded: int
     bonus_points: int
     bonus_percent: int
+    scoring_tier: ScoringTierOut | None = None
+    completed_at: datetime | None = None
 
 
 ParentTaskTitle = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
@@ -359,6 +390,7 @@ class SubmissionBackfillIn(BaseModel):
     task_id: int
     completed_on: date
     note: str = Field(default="", max_length=500)
+    tier_name: TierName | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -697,6 +729,7 @@ class ChildSummary(BaseModel):
 
 class ParentDashboard(BaseModel):
     family_name: str
+    timezone: str
     children: list[ChildSummary]
     pending_submissions: list[SubmissionOut]
     pending_redemptions: list[RedemptionOut]
