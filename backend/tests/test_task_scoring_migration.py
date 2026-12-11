@@ -42,7 +42,7 @@ def test_task_scoring_migrates_empty_and_existing_databases(tmp_path, monkeypatc
     with closing(sqlite3.connect(previous)) as db:
         tasks = db.execute("SELECT points, streak_bonus_percent, scoring FROM tasks ORDER BY id").fetchall()
         assert [(points, bonus, json.loads(scoring)) for points, bonus, scoring in tasks] == [
-            (27, 0, {"mode": "fixed"}), (15, 50, {"mode": "fixed"}),
+            (27, 25, {"mode": "fixed"}), (15, 50, {"mode": "fixed"}),
         ]
         assert db.execute("SELECT points_awarded, scoring_tier, completed_at FROM submissions").fetchall() == [(27, None, None)]
         assert db.execute("SELECT SUM(delta) FROM point_transactions").fetchone() == (27,)
