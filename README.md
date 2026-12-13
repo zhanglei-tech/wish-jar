@@ -120,9 +120,19 @@ docker compose up -d --build
 仓库自带两个 GitHub Actions 工作流：
 
 - `.github/workflows/ci.yml`：push 到 `main` 或提 PR 时，自动运行后端 `pytest`、Alembic 迁移验证、前端构建和类型检查。
-- `.github/workflows/release-image.yml`：推送 `v*` tag 时，构建镜像并推送到私有 GHCR。
+- `.github/workflows/release-image.yml`：每次推送到 `main`，自动构建并发布 `ghcr.io/zhanglei-tech/wish-jar:latest`，同时生成 commit sha 标签。也支持推送 `v*` tag 发布版本镜像，以及手动指定 git tag 构建。
 
-发布一个版本：
+日常更新只需推送代码到 `main`，构建成功后 `latest` 就会更新。应用版本采用与 MoonTV 相同的文件约定：`CHANGELOG` 顶部记录最新版本和更新内容，构建时由 `scripts/sync_version.py` 同步到 `VERSION.txt`，再读取该文件并通过 `APP_VERSION` 注入镜像。例如文件内容为 `1.7.0` 时，页面显示 `v1.7.0`。
+
+更新版本时，在 `CHANGELOG` 顶部新增 `## [X.Y.Z] - YYYY-MM-DD` 记录，并填写 `Added`、`Changed`、`Fixed` 等分类下的中文更新内容。本地可先同步版本文件，将两个文件一起提交：
+
+```bash
+python3 scripts/sync_version.py
+```
+
+镜像发布工作流会自动执行同步。当前版本见 [VERSION.txt](VERSION.txt)，更新记录见 [CHANGELOG](CHANGELOG)。
+
+需要发布固定版本时：
 
 ```bash
 git tag v1.0.0
@@ -165,13 +175,13 @@ IMAGE_PULL_POLICY=always
 自动更新后留意两点：
 
 - 旧镜像会留在本地，占空间但不影响运行；确认新版本正常后可以清理，例如 `docker image prune -a --filter "until=336h"` 只删一周前的无用镜像。
-- latest 无法分辨具体版本，页面上的版本号仍取镜像构建时注入的 tag；需要回滚时，把标签改成具体版本（如 `1.1.4`）再 up 即可。
+- `latest` 随主分支或版本 tag 发布更新，页面显示镜像构建时注入的应用版本；需要回滚时，把镜像标签改成之前的固定版本或 `sha-<短提交号>`，再执行 `up -d`。
 
 说明：
 
 - 默认只构建 `linux/amd64`，适合大多数群晖型号。ARM 群晖可在仓库 Settings → Secrets and variables → Actions → Variables 新建 `IMAGE_PLATFORMS=linux/amd64,linux/arm64`，或在手动运行工作流时填写。
 - GHCR 镜像名必须全小写，工作流会自动转换仓库名。
-- 发布工作流会把 tag 作为 `APP_VERSION` 注入镜像；页面显示的版本号来自这里。构建 ID 只用于更新检测，不在页面展示。
+- 主分支、版本 tag 和手动构建均从所检出代码的 `CHANGELOG` 同步 `VERSION.txt`，以该文件内容设置 `APP_VERSION` 和镜像版本元数据；发布固定版本时，git tag 应与文件版本对应。构建早于版本文件机制的历史 tag 时，会用 `vX.Y.Z` 中的版本号生成 `VERSION.txt`。构建 ID 只用于更新检测，不在页面展示。
 - 首次发布如果提示没有写包权限，检查 Settings → Actions → General → Workflow permissions，允许 `Read and write permissions`。
 - GHCR 私有包会占用免费额度（约 500MB 存储），私有仓库免费版每月约 2,000 分钟 Actions。只保留最近几个版本，旧版本在 GitHub 的 Packages 页面删除。
 - 家庭数据始终只在群晖的 `data/` 目录，不要提交到仓库。
