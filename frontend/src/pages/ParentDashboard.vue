@@ -91,11 +91,11 @@ async function submitParentTask() {
   try {
     const submission = await api.submitParentTask(card.task.id, parentTaskNote.value.trim())
     if (card.period_key === submission.period_key) {
-      card.status = submission.confirmed_at === null ? 'pending' : 'done'
+      card.status = 'done'
       card.reminded = false
     }
     parentTaskOpen.value = false
-    message.success(`已提交，等待 ${card.task.child_name} 确认`)
+    message.success('已完成，积分可由你存入孩子的心愿罐')
     await load()
   } catch (err) {
     message.error(err instanceof Error ? err.message : '提交失败，请再试一次')
@@ -599,7 +599,7 @@ async function adjustPoints() {
           <div class="panel-head">
             <div>
               <h2>我的家长任务</h2>
-              <p class="hint">孩子确认后，你可以选择存入多少积分。</p>
+              <p class="hint">提交后积分即可存入孩子的心愿罐。</p>
             </div>
           </div>
           <div v-if="dashboard.parent_task_deposit_balances?.length" class="review-list deposit-list">
@@ -640,9 +640,9 @@ async function adjustPoints() {
                   type="primary"
                   secondary
                   @click="openParentTask(card)"
-                >提交给孩子确认</n-button>
+                >提交并完成</n-button>
                 <span v-else class="pill" :class="card.status === 'done' ? 'teal' : 'amber'">
-                  {{ card.status === 'done' ? '已确认' : '待孩子确认' }}
+                  {{ card.status === 'done' ? '已完成' : '待完成' }}
                 </span>
               </div>
             </article>
@@ -893,7 +893,7 @@ async function adjustPoints() {
     >
       <div v-if="parentTaskTarget" class="modal-form">
         <p><strong>{{ parentTaskTarget.task.title }}</strong></p>
-        <p class="muted">{{ parentTaskTarget.task.child_name }} 确认后，你可为其存入这笔任务积分（{{ parentTaskTarget.task.points }} 分）。</p>
+        <p class="muted">提交后任务即完成，你可为 {{ parentTaskTarget.task.child_name }} 存入这笔任务积分（{{ parentTaskTarget.task.points }} 分）。</p>
         <div class="field">
           <label for="parent-task-note">备注（可选）</label>
           <n-input
@@ -909,7 +909,7 @@ async function adjustPoints() {
         <div class="modal-footer">
           <n-button class="parent-task-control" :disabled="parentTaskBusy" @click="parentTaskOpen = false">取消</n-button>
           <n-button class="parent-task-control" type="primary" :loading="parentTaskBusy" @click="submitParentTask">
-            提交给孩子确认
+            提交并完成
           </n-button>
         </div>
       </template>

@@ -161,8 +161,6 @@ export const api = {
     request<ParentTaskSubmission>(`/parent-tasks/${id}/submissions`, { method: 'POST', json: { note } }),
   remindParentTask: (id: number) =>
     request<void>(`/parent-tasks/${id}/reminders`, { method: 'POST' }),
-  confirmParentTask: (id: number) =>
-    request<ParentTaskSubmission>(`/parent-task-submissions/${id}/confirmation`, { method: 'PATCH' }),
   depositParentTaskPoints: (childId: number, amount: number, lastDepositId: number | null) =>
     request<ParentTaskDepositBalance>(`/parent-task-deposits/${childId}`, {
       method: 'POST',

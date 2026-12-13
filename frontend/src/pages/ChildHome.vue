@@ -11,7 +11,7 @@ import TaskSubmitModal from '../components/TaskSubmitModal.vue'
 import { levelBadgeName } from '../levels'
 import WishJar from '../components/WishJar.vue'
 import { canLogTask, scoringFor, streakUnit } from '../taskScoring'
-import type { ChildHome, ParentTaskCard, ParentTaskSubmission, TaskSubmitOptions, TodayTask } from '../types'
+import type { ChildHome, ParentTaskCard, TaskSubmitOptions, TodayTask } from '../types'
 import {
   formatDateTime,
   greeting,
@@ -31,30 +31,8 @@ const showSubmit = ref(false)
 const activeTaskId = ref<number | null>(null)
 const activeTask = computed(() => home.value?.today_tasks.find((task) => task.id === activeTaskId.value) ?? null)
 const remindingTaskId = ref<number | null>(null)
-const confirmingSubmissionId = ref<number | null>(null)
-const parentTaskActionBusy = computed(() => remindingTaskId.value !== null || confirmingSubmissionId.value !== null)
-
-function parentTaskPeriodKey(taskId: number, periodKey: string) {
-  return `${taskId}:${periodKey}`
-}
-
-const parentTaskRows = computed(() => {
-  const currentCards = home.value?.parent_tasks ?? []
-  const confirmations = home.value?.parent_task_confirmations ?? []
-  const cardsByPeriod = new Map(currentCards.map((card) => [
-    parentTaskPeriodKey(card.task.id, card.period_key), card,
-  ]))
-  const pendingRows = confirmations.map((submission) => {
-    const key = parentTaskPeriodKey(submission.task_id, submission.period_key)
-    const card = cardsByPeriod.get(key) ?? null
-    cardsByPeriod.delete(key)
-    return { key, card, submission }
-  })
-  return [
-    ...pendingRows,
-    ...Array.from(cardsByPeriod, ([key, card]) => ({ key, card, submission: null })),
-  ]
-})
+const parentTaskActionBusy = computed(() => remindingTaskId.value !== null)
+const parentTaskRows = computed(() => home.value?.parent_tasks ?? [])
 
 async function remindParentTask(card: ParentTaskCard) {
   if (parentTaskActionBusy.value || card.status !== 'todo' || card.reminded) return
@@ -67,20 +45,6 @@ async function remindParentTask(card: ParentTaskCard) {
     message.error(err instanceof Error ? err.message : '提醒失败，请再试一次')
   } finally {
     remindingTaskId.value = null
-  }
-}
-
-async function confirmParentTask(submission: ParentTaskSubmission) {
-  if (parentTaskActionBusy.value || submission.confirmed_at !== null) return
-  confirmingSubmissionId.value = submission.id
-  try {
-    const confirmed = await api.confirmParentTask(submission.id)
-    message.success(confirmed.points > 0 ? '已确认，积分由家长存入' : '家长任务已确认')
-    await load()
-  } catch (err) {
-    message.error(err instanceof Error ? err.message : '确认失败，请再试一次')
-  } finally {
-    confirmingSubmissionId.value = null
   }
 }
 
@@ -265,53 +229,32 @@ async function submit(note: string, photo: File | null, options: TaskSubmitOptio
     <section class="section" aria-labelledby="parent-tasks-heading">
       <div class="section-heading">
         <h2 id="parent-tasks-heading">家长任务</h2>
-        <span v-if="home.parent_task_confirmations?.length" class="muted">
-          {{ home.parent_task_confirmations.length }} 项待确认
-        </span>
       </div>
       <p v-if="!parentTaskRows.length" class="muted">当前没有家长任务。</p>
       <div v-else class="task-list">
         <article
-          v-for="{ key, card, submission } in parentTaskRows"
-          :key="key"
+          v-for="card in parentTaskRows"
+          :key="`${card.task.id}:${card.period_key}`"
           class="goal-card parent-task-entry"
         >
           <div class="goal-top">
-            <h3 class="goal-title">{{ submission?.task_title ?? card?.task.title }}</h3>
-            <span v-if="submission || card?.status === 'todo'" class="points">
-              任务分值 {{ submission?.points ?? card?.task.points }} 分
-            </span>
+            <h3 class="goal-title">{{ card.task.title }}</h3>
+            <span class="points">任务分值 {{ card.task.points }} 分</span>
           </div>
-          <p v-if="submission?.note || card?.task.description" class="goal-description">
-            {{ submission?.note || card?.task.description }}
-          </p>
+          <p v-if="card.task.description" class="goal-description">{{ card.task.description }}</p>
           <div class="parent-task-row">
-            <template v-if="submission">
-              <span class="muted">
-                {{ submission.assigned_parent_name }} · <time :datetime="submission.submitted_at">{{ formatDateTime(submission.submitted_at) }}</time> 提交
-              </span>
-              <n-button
-                class="parent-task-control"
-                type="primary"
-                :loading="confirmingSubmissionId === submission.id"
-                :disabled="parentTaskActionBusy"
-                @click="confirmParentTask(submission)"
-              >确认完成</n-button>
-            </template>
-            <template v-else-if="card">
-              <span class="muted">{{ card.task.assigned_parent_name }} · {{ taskTypeLabel(card.task.task_type) }}</span>
-              <n-button
-                v-if="card.status === 'todo' && !card.reminded"
-                class="parent-task-control"
-                secondary
-                :loading="remindingTaskId === card.task.id"
-                :disabled="parentTaskActionBusy"
-                @click="remindParentTask(card)"
-              >提醒一下</n-button>
-              <span v-else class="pill" :class="card.status === 'done' ? 'teal' : 'amber'">
-                {{ card.status === 'done' ? '已确认' : card.status === 'pending' ? '待你确认' : '已提醒' }}
-              </span>
-            </template>
+            <span class="muted">{{ card.task.assigned_parent_name }} · {{ taskTypeLabel(card.task.task_type) }}</span>
+            <n-button
+              v-if="card.status === 'todo' && !card.reminded"
+              class="parent-task-control"
+              secondary
+              :loading="remindingTaskId === card.task.id"
+              :disabled="parentTaskActionBusy"
+              @click="remindParentTask(card)"
+            >提醒一下</n-button>
+            <span v-else class="pill" :class="card.status === 'done' ? 'teal' : 'amber'">
+              {{ card.status === 'done' ? '已完成' : '已提醒' }}
+            </span>
           </div>
         </article>
       </div>

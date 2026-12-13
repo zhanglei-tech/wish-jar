@@ -153,7 +153,8 @@ def submit(db: Session, parent: Member, task_id: int, note: str, settings: Setti
     key = _open_period(db, task, settings, now)
     row = ParentTaskSubmission(
         task_id=task.id, child_id=task.child_id, assigned_parent_id=parent.id,
-        task_title=task.title, points=task.points, note=note.strip(), period_key=key, submitted_at=now,
+        task_title=task.title, points=task.points, note=note.strip(), period_key=key,
+        submitted_at=now, confirmed_at=now,
     )
     db.add(row)
     db.flush()

@@ -151,7 +151,7 @@ def test_parent_task_workflow_preserves_child_progress_and_funds_redemption(clie
     login_parent(client)
     assert _card(_json(client.get(DASHBOARD)), task)["reminded"] is True
     submission = _json(_submit(client, task, "Finished before lunch"), 201)
-    assert submission["confirmed_at"] is None
+    assert submission["confirmed_at"] == submission["submitted_at"]
     assert submission["period_key"] == today.date().isoformat()
     duplicate = _submit(client, task)
     assert duplicate.status_code == 409, duplicate.text
@@ -159,27 +159,17 @@ def test_parent_task_workflow_preserves_child_progress_and_funds_redemption(clie
     assert (edited["title"], edited["points"]) == ("New title", 1)
     dashboard = _json(client.get(DASHBOARD))
     assert dashboard["pending_submissions"] == []
-    assert _card(dashboard, task)["status"] == "pending"
+    assert _card(dashboard, task)["status"] == "done"
     assert _card(dashboard, task)["reminded"] is False
+    assert _deposit_balances(client)[0]["available_points"] == 150
 
     login_child(client)
-    pending = _json(client.get(HOME))
-    assert pending["balance"] == 30
-    assert _json(client.get("/api/points"))["breakdown"]["parent_support"] == 0
-    assert _card(pending, task)["status"] == "pending"
-    assert pending["parent_task_confirmations"] == [{
-        "id": submission["id"], "task_id": task["id"], "task_title": task["title"],
-        "child_id": cid, "assigned_parent_id": parent["id"], "assigned_parent_name": parent["name"],
-        "points": 150, "note": "Finished before lunch", "period_key": today.date().isoformat(),
-        "submitted_at": submission["submitted_at"], "confirmed_at": None,
-    }]
-    confirmed = _json(_confirm(client, submission))
-    assert confirmed["confirmed_at"] is not None
-    assert (confirmed["task_title"], confirmed["points"]) == (task["title"], 150)
-    assert _confirm(client, submission).status_code == 409
     after = _json(client.get(HOME))
-    assert after["parent_task_confirmations"] == []
+    assert after["balance"] == 30
+    assert _json(client.get("/api/points"))["breakdown"]["parent_support"] == 0
     assert _card(after, task)["status"] == "done"
+    assert after["parent_task_confirmations"] == []
+    assert _confirm(client, submission).status_code == 409
     for field in ("lifetime_earned", "level", "level_progress", "streak_days", "badges", "goals", "today_tasks"):
         assert after[field] == before[field], field
     assert after["long_term_rewards"][0]["estimated_days"] == before["long_term_rewards"][0]["estimated_days"]
@@ -252,9 +242,9 @@ def test_statistics_and_csv_attribute_task_points_and_counts_to_actual_contribut
 
     login_child(client)
     denied = _json(client.post("/api/submissions", data={"task_id": rejected["id"]}))
-    _json(_confirm(client, paid_submission))
+    assert paid_submission["confirmed_at"] == paid_submission["submitted_at"]
     login_parent(client, second["id"], pin=SECOND_PARENT_PIN)
-    assert _deposit_balances(client)[0]["available_points"] == 40
+    assert _deposit_balances(client)[0]["available_points"] == 140
     _json(_deposit(client, child, 40), 201)
     login_parent(client)
     assert _deposit_balances(client) == []
@@ -263,14 +253,14 @@ def test_statistics_and_csv_attribute_task_points_and_counts_to_actual_contribut
     _json(client.post("/api/points/adjust", json={
         "child_id": child["id"], "delta": 7, "note": "Test adjustment",
     }))
+    assert zero_submission["confirmed_at"] == zero_submission["submitted_at"]
     login_child(client)
-    _json(_confirm(client, zero_submission))
     report = _json(client.get("/api/stats?period=week"))
     assert (report["task_points"], report["bonus_points"], report["parent_task_points"]) == (20, 10, 40)
     assert (report["adjusted_points"], report["net_points"], report["task_completion"]["approved"]) == (7, 77, 1)
     expected = {
         member["id"]: _contributor(member, points, count)
-        for member, points, count in ((child, 30, 1), (parent, 0, 1), (second, 40, 1))
+        for member, points, count in ((child, 30, 1), (parent, 0, 1), (second, 40, 2))
     }
     assert _contributions(report) == expected
     assert client.get("/api/stats/export").status_code == 403
@@ -291,25 +281,18 @@ def test_statistics_and_csv_attribute_task_points_and_counts_to_actual_contribut
     assert any(len(cells) == 2 and cells[1] == "40" for cells in rows), rows
 
 
-def test_independent_requests_confirm_once_and_deposit_once_per_balance(client, household):
+def test_submission_is_immediately_depositable_and_concurrent_deposits_are_safe(client, household):
     parent, child = household
     task = _create_task(client, child, parent, points=42, task_type="once")
     submission = _json(_submit(client, task), 201)
     assert submission["period_key"] == "once"
-    barrier = Barrier(2)
-
-    def confirm_together(session):
-        barrier.wait(timeout=10)
-        return _confirm(session, submission)
-
-    with TestClient(client.app) as first, TestClient(client.app) as second:
-        login_child(first)
-        login_child(second)
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            responses = list(pool.map(confirm_together, (first, second)))
-    assert sorted(response.status_code for response in responses) == [200, 409], [r.text for r in responses]
+    assert submission["confirmed_at"] == submission["submitted_at"]
+    login_child(client)
+    assert _confirm(client, submission).status_code == 409
     assert _json(client.get(f"/api/points?child_id={child['id']}"))["balance"] == 0
+    login_parent(client)
     assert _deposit_balances(client)[0]["available_points"] == 42
+    barrier = Barrier(2)
 
     def deposit_together(session):
         barrier.wait(timeout=10)
@@ -329,7 +312,7 @@ def test_independent_requests_confirm_once_and_deposit_once_per_balance(client, 
     assert _contributions(report)[parent["id"]] == _contributor(parent, 20, 1)
 
 
-def test_late_confirmation_uses_local_confirmation_week_even_after_disabling_task_and_parent(client, household, clock):
+def test_parent_task_confirmation_uses_submission_time_even_after_disabling_task_and_parent(client, household, clock):
     parent, child = household
     assigned = _member(client, "parent", "Late helper", SECOND_PARENT_PIN)
     clock(datetime(2026, 11, 1, 15, 55, tzinfo=timezone.utc))  # Sunday in Shanghai
@@ -339,8 +322,9 @@ def test_late_confirmation_uses_local_confirmation_week_even_after_disabling_tas
     login_child(client)
     assert _remind(client, reminder_only).status_code == 204
     login_parent(client, assigned["id"], pin=SECOND_PARENT_PIN)
-    pending = _json(_submit(client, task), 201)
-    assert pending["period_key"] == "2026-W44"
+    submission = _json(_submit(client, task), 201)
+    assert submission["period_key"] == "2026-W44"
+    assert submission["confirmed_at"] == submission["submitted_at"]
     assert _card(_json(client.get(DASHBOARD)), reminder_only)["reminded"] is True
 
     clock(datetime(2026, 11, 1, 16, 5, tzinfo=timezone.utc))  # Monday in Shanghai
@@ -359,15 +343,14 @@ def test_late_confirmation_uses_local_confirmation_week_even_after_disabling_tas
     home = _json(client.get(HOME))
     assert home["balance"] == 0
     assert task["id"] not in {row["task"]["id"] for row in home["parent_tasks"]}
-    assert [row["id"] for row in home["parent_task_confirmations"]] == [pending["id"]]
-    confirmed = _json(_confirm(client, pending))
-    assert (confirmed["period_key"], confirmed["points"]) == ("2026-W44", 18)
+    assert home["parent_task_confirmations"] == []
+    assert _confirm(client, submission).status_code == 409
     old = _json(client.get("/api/stats?period=week&anchor=2026-11-01"))
     new = _json(client.get("/api/stats?period=week&anchor=2026-11-02"))
     assert old["parent_task_points"] == 0
-    assert all(row["completed_tasks"] == 0 for row in old["contributors"])
+    assert _contributions(old)[assigned["id"]] == _contributor(assigned, 0, 1)
     assert new["parent_task_points"] == new["net_points"] == 0
-    assert _contributions(new)[assigned["id"]] == _contributor(assigned, 0, 1)
+    assert assigned["id"] not in _contributions(new)
 
     clock(datetime(2026, 11, 9, 12, tzinfo=timezone.utc))
     login_parent(client, parent["id"])
@@ -443,7 +426,7 @@ def test_parent_task_roles_filters_and_family_boundaries(client, household):
     login_child(client)
     assert _json(client.get(HOME))["balance"] == 0
     assert _deposit(client, child, 1).status_code == 403
-    _json(_confirm(client, submission))
+    assert _confirm(client, submission).status_code == 409
     login_parent(client, second["id"], pin=SECOND_PARENT_PIN)
     assert _deposit_balances(client) == []
     assert _deposit(client, child, 1).status_code == 409
@@ -460,8 +443,6 @@ def test_legacy_parent_task_credits_are_not_depositable_again(client, household,
     new_task = _create_task(client, child, parent, points=25, task_type="once")
     old_submission = _json(_submit(client, old_task), 201)
     new_submission = _json(_submit(client, new_task), 201)
-    login_child(client)
-    _json(_confirm(client, old_submission))
     with client.app.state.session_factory() as db:
         db.add(PointTransaction(
             family_id=db.get(Member, child["id"]).family_id,
@@ -471,14 +452,8 @@ def test_legacy_parent_task_credits_are_not_depositable_again(client, household,
         ))
         db.commit()
     login_parent(client)
-    assert _deposit_balances(client) == []
-    assert _deposit(client, child, 1).status_code == 409
-
-    clock(datetime(2026, 11, 3, 12, tzinfo=timezone.utc))
-    login_child(client)
-    _json(_confirm(client, new_submission))
-    login_parent(client)
     assert _deposit_balances(client)[0]["available_points"] == 25
+    assert _deposit(client, child, 26).status_code == 409
     _json(_deposit(client, child, 10), 201)
     login_child(client)
     points = _json(client.get("/api/points"))

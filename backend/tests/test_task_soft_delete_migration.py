@@ -19,7 +19,7 @@ def test_soft_delete_migration_preserves_existing_history_and_is_reversible(tmp_
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{empty_database}")
     command.upgrade(config, "head")
     with closing(sqlite3.connect(empty_database)) as db:
-        assert db.execute("SELECT version_num FROM alembic_version").fetchone() == ("20261213_020000",)
+        assert db.execute("SELECT version_num FROM alembic_version").fetchone() == ("20261213_030000",)
         assert "deleted_at" in {row[1] for row in db.execute("PRAGMA table_info(tasks)")}
         assert "deleted_at" in {row[1] for row in db.execute("PRAGMA table_info(parent_tasks)")}
 
@@ -57,11 +57,14 @@ def test_soft_delete_migration_preserves_existing_history_and_is_reversible(tmp_
         assert "deleted_at" in parent_columns
         assert db.execute("SELECT title FROM tasks WHERE id=1").fetchone() == ("ordinary history",)
         assert db.execute("SELECT task_title FROM parent_task_submissions WHERE id=1").fetchone() == ("parent history",)
+        assert db.execute("SELECT confirmed_at FROM parent_task_submissions WHERE id=1").fetchone() == ("2026-12-01",)
         assert db.execute("SELECT SUM(delta) FROM point_transactions").fetchone() == (12,)
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
+    rollback_database = tmp_path / "rollback.db"
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{rollback_database}")
+    command.upgrade(config, "20261213_020000")
     command.downgrade(config, "20261210_010000")
-    with closing(sqlite3.connect(database)) as db:
+    with closing(sqlite3.connect(rollback_database)) as db:
         assert "deleted_at" not in {row[1] for row in db.execute("PRAGMA table_info(tasks)")}
         assert "deleted_at" not in {row[1] for row in db.execute("PRAGMA table_info(parent_tasks)")}
-    command.upgrade(config, "head")

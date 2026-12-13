@@ -798,7 +798,7 @@ async function toggleTaskPause(task: Task) {
 function deleteTask(task: Task | ParentTask, audience: Role) {
   dialog.warning({
     title: '删除这个任务？',
-    content: `删除「${task.title}」后，任务将从列表移除，无法继续打卡。历史打卡和积分保留，待审核或待确认的记录仍可处理。`,
+    content: `删除「${task.title}」后，任务将从列表移除，无法继续打卡。历史打卡和积分保留，待审核的普通任务记录仍可处理。`,
     positiveText: '删除',
     negativeText: '取消',
     onPositiveClick: async () => {
@@ -1363,7 +1363,7 @@ onMounted(load)
           <div class="panel-head">
             <div>
               <h2 id="parent-task-list-heading">家长任务</h2>
-              <p class="hint">孩子确认完成后，执行家长可在看板存入积分。</p>
+              <p class="hint">执行家长完成后，可在看板将积分存入孩子的心愿罐。</p>
             </div>
           </div>
           <n-spin v-if="parentTasksLoading" aria-label="正在加载家长任务" />

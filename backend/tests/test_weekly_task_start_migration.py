@@ -12,7 +12,7 @@ def test_weekly_start_migration_defaults_preserve_history_and_reverse(tmp_path, 
     config.set_main_option("script_location", str(backend / "alembic"))
     empty = tmp_path / "empty.db"
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{empty}")
-    command.upgrade(config, "head")
+    command.upgrade(config, "20261213_020000")
     with closing(sqlite3.connect(empty)) as db:
         assert db.execute("SELECT version_num FROM alembic_version").fetchone() == ("20261213_020000",)
         columns = {row[1] for row in db.execute("PRAGMA table_info(tasks)")}
@@ -39,7 +39,7 @@ def test_weekly_start_migration_defaults_preserve_history_and_reverse(tmp_path, 
             INSERT INTO point_transactions (family_id, child_id, delta, kind, ref_type, ref_id, note, created_at)
               VALUES (1, 1, 30, 'task', 'submission', 1, '', '2026-12-04');
         """)
-    command.upgrade(config, "head")
+    command.upgrade(config, "20261213_020000")
     with closing(sqlite3.connect(previous)) as db:
         assert db.execute("SELECT weekly_start_day, weekly_start_time FROM tasks ORDER BY id").fetchall() == [
             (1, "00:00"), (1, "00:00"),

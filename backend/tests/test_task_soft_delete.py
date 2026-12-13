@@ -133,7 +133,7 @@ def household(client):
     return parent, child
 
 
-def test_deleted_parent_task_allows_confirmation_and_deposit(client, household):
+def test_deleted_parent_task_keeps_submitted_points_depositable(client, household):
     parent, child = household
     task = _create_task(client, child, parent, title="Preserve parent work", points=45)
     submission = _json(submit_parent_task(client, task), 201)
@@ -147,9 +147,8 @@ def test_deleted_parent_task_allows_confirmation_and_deposit(client, household):
     assert client.post(f"{PARENT_TASKS}/{task['id']}/reminders").status_code == 404
     home = _json(client.get(HOME))
     assert task["id"] not in {row["task"]["id"] for row in home["parent_tasks"]}
-    assert [row["id"] for row in home["parent_task_confirmations"]] == [submission["id"]]
-    confirmed = _json(_confirm(client, submission))
-    assert confirmed["confirmed_at"] is not None
+    assert home["parent_task_confirmations"] == []
+    assert submission["confirmed_at"] is not None
 
     login_parent(client)
     assert _deposit_balances(client)[0]["available_points"] == 45
