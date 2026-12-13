@@ -38,14 +38,7 @@ jobs:
         run: pytest -q
 
       - name: 验证 Alembic 迁移
-        env:
-          DATABASE_URL: sqlite:///./ci-migration.db
-        run: |
-          rm -f ci-migration.db ci-migration.db-wal ci-migration.db-shm
-          alembic upgrade head
-          alembic downgrade base
-          alembic upgrade head
-          rm -f ci-migration.db ci-migration.db-wal ci-migration.db-shm
+        run: pytest -q -s tests/test_migrations.py
 
   frontend:
     name: 前端构建与类型检查

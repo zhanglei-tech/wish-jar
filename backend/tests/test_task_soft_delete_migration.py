@@ -4,6 +4,7 @@ from pathlib import Path
 
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 
 
 def _config() -> Config:
@@ -19,7 +20,9 @@ def test_soft_delete_migration_preserves_existing_history_and_is_reversible(tmp_
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{empty_database}")
     command.upgrade(config, "head")
     with closing(sqlite3.connect(empty_database)) as db:
-        assert db.execute("SELECT version_num FROM alembic_version").fetchone() == ("20261213_030000",)
+        assert db.execute("SELECT version_num FROM alembic_version").fetchone() == (
+            ScriptDirectory.from_config(config).get_current_head(),
+        )
         assert "deleted_at" in {row[1] for row in db.execute("PRAGMA table_info(tasks)")}
         assert "deleted_at" in {row[1] for row in db.execute("PRAGMA table_info(parent_tasks)")}
 
