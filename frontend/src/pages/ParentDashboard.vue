@@ -165,7 +165,7 @@ const reviewTitle = computed(() =>
 )
 
 async function load() {
-  loading.value = true
+  loading.value = dashboard.value === null
   error.value = ''
   try {
     dashboard.value = await api.parentDashboard()

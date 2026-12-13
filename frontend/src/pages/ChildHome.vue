@@ -67,7 +67,7 @@ const levelPercent = computed(() => {
 })
 
 async function load() {
-  loading.value = true
+  loading.value = home.value === null
   error.value = ''
   try {
     home.value = await api.childHome()
