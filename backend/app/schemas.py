@@ -9,6 +9,9 @@ Pin = Annotated[
 Role = Literal["parent", "child"]
 TaskType = Literal["daily", "weekly", "once"]
 TaskStatus = Literal["todo", "pending", "done", "rejected"]
+WeeklyStartTime = Annotated[
+    str, StringConstraints(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+]
 RewardUnit = Literal["points", "yuan", "minutes", "times"]
 GoalStatus = Literal["active", "completed", "archived"]
 ProgressMode = Literal["points", "task_count"]
@@ -208,6 +211,8 @@ class TaskCreate(BaseModel):
         min_length=1,
         max_length=7,
     )
+    weekly_start_day: int = Field(default=1, ge=1, le=7)
+    weekly_start_time: WeeklyStartTime = "00:00"
     streak_threshold_days: int = Field(default=7, ge=1, le=30)
     streak_bonus_percent: int | None = Field(default=None, ge=0, le=100)
     scoring: TaskScoring = Field(default_factory=FixedScoring)
@@ -233,6 +238,8 @@ class TaskUpdate(BaseModel):
     task_type: TaskType | None = None
     requires_photo: bool | None = None
     active_weekdays: list[int] | None = Field(default=None, min_length=1, max_length=7)
+    weekly_start_day: int | None = Field(default=None, ge=1, le=7)
+    weekly_start_time: WeeklyStartTime | None = None
     streak_threshold_days: int | None = Field(default=None, ge=1, le=30)
     streak_bonus_percent: int | None = Field(default=None, ge=0, le=100)
     scoring: TaskScoring | None = None
@@ -268,6 +275,8 @@ class TaskOut(BaseModel):
     task_type: str
     requires_photo: bool
     active_weekdays: list[int]
+    weekly_start_day: int
+    weekly_start_time: str
     streak_threshold_days: int
     streak_bonus_percent: int
     streak_days: int = 0

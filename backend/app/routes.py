@@ -786,6 +786,8 @@ def create_task(
         task_type=payload.task_type,
         requires_photo=payload.requires_photo,
         active_weekdays=weekdays_to_string(payload.active_weekdays),
+        weekly_start_day=payload.weekly_start_day,
+        weekly_start_time=payload.weekly_start_time,
         streak_threshold_days=payload.streak_threshold_days,
         streak_bonus_percent=(
             payload.streak_bonus_percent if payload.streak_bonus_percent is not None

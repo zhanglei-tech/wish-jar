@@ -164,6 +164,12 @@ class Task(Base):
     active_weekdays: Mapped[str] = mapped_column(
         String(20), nullable=False, default=ALL_WEEKDAYS
     )
+    weekly_start_day: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1"
+    )
+    weekly_start_time: Mapped[str] = mapped_column(
+        String(5), nullable=False, default="00:00", server_default="00:00"
+    )
     pause_periods: Mapped[list[TaskPausePeriod]] = mapped_column(
         JSON, nullable=False, default=list, server_default=text("'[]'")
     )

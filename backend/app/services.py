@@ -381,8 +381,19 @@ def set_task_paused(db: Session, task: Task, paused: bool, today: date) -> None:
 
 
 def task_applies_on(task: Task, value: date) -> bool:
+    if task.task_type == TASK_WEEKLY:
+        return True
     return value.isoweekday() in parse_weekdays(task.active_weekdays) and not task_paused_on(
         task, value
+    )
+
+
+def weekly_task_started(task: Task, local: datetime) -> bool:
+    if task.task_type != TASK_WEEKLY:
+        return True
+    day = local.isoweekday()
+    return day > task.weekly_start_day or (
+        day == task.weekly_start_day and local.strftime("%H:%M") >= task.weekly_start_time
     )
 
 
@@ -483,6 +494,8 @@ def serialize_task(db: Session, task: Task, settings: Settings | None = None) ->
         task_type=task.task_type,
         requires_photo=task.requires_photo,
         active_weekdays=parse_weekdays(task.active_weekdays),
+        weekly_start_day=task.weekly_start_day,
+        weekly_start_time=task.weekly_start_time,
         streak_threshold_days=task.streak_threshold_days,
         streak_bonus_percent=task.streak_bonus_percent,
         streak_days=streak,
@@ -1253,7 +1266,10 @@ def submit_task(
     if task.requires_photo and not photo_path:
         raise ValueError("该任务需要上传照片")
     now = utcnow()
-    today = to_local(now, settings).date()
+    local = to_local(now, settings)
+    today = local.date()
+    if not weekly_task_started(task, local):
+        raise ValueError("还没到本周任务的开始时间")
     if task_paused_on(task, today):
         raise ValueError("任务已暂停，恢复后才能打卡")
     if not task_applies_on(task, today):
@@ -1977,7 +1993,7 @@ def get_today_tasks(
     now = utcnow()
     local = to_local(now, settings)
     for task in tasks:
-        if not task_applies_on(task, local.date()):
+        if not task_applies_on(task, local.date()) or not weekly_task_started(task, local):
             continue
         key = period_key(task.task_type, settings, at=now)
         submission = db.scalar(

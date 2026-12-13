@@ -122,6 +122,8 @@ export interface Task {
   task_type: TaskType
   requires_photo: boolean
   active_weekdays: number[]
+  weekly_start_day: number
+  weekly_start_time: string
   streak_threshold_days: number
   streak_bonus_percent: number
   streak_days: number
@@ -477,6 +479,8 @@ export interface TaskPayload {
   task_type: TaskType
   requires_photo: boolean
   active_weekdays: number[]
+  weekly_start_day: number
+  weekly_start_time: string
   streak_threshold_days: number
   streak_bonus_percent: number
   scoring: TaskScoring

@@ -537,6 +537,8 @@ const taskForm = reactive({
   requires_photo: false,
   active: true,
   active_weekdays: [1, 2, 3, 4, 5, 6, 7] as number[],
+  weekly_start_day: 1,
+  weekly_start_time: '00:00',
 })
 const streakForm = computed(() => taskForm.task_type === 'weekly' ? weeklyStreak : dailyStreak)
 
@@ -608,6 +610,8 @@ function openNewTask() {
     requires_photo: false,
     active: true,
     active_weekdays: [1, 2, 3, 4, 5, 6, 7],
+    weekly_start_day: 1,
+    weekly_start_time: '00:00',
   })
   resetTaskScoring()
   taskOpen.value = true
@@ -695,6 +699,8 @@ function openEditTask(task: Task) {
     requires_photo: task.requires_photo,
     active: task.active,
     active_weekdays: [...task.active_weekdays],
+    weekly_start_day: task.weekly_start_day,
+    weekly_start_time: task.weekly_start_time,
   })
   resetTaskScoring(task)
   taskOpen.value = true
@@ -712,6 +718,12 @@ async function saveTask() {
     return
   }
   const { task_type } = taskForm
+  if (task_type === 'weekly' && (
+    !Number.isInteger(taskForm.weekly_start_day) || taskForm.weekly_start_day < 1 || taskForm.weekly_start_day > 7 ||
+    !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(taskForm.weekly_start_time)
+  )) {
+    return message.warning('请选择开始星期并填写有效时间')
+  }
   const { threshold, percent } = streakForm.value
   if (task_type !== 'once' && (!Number.isInteger(threshold) || threshold < 1 || threshold > 30)) {
     return message.warning('连续完成门槛须为 1 至 30 的整数')
@@ -740,6 +752,8 @@ async function saveTask() {
     requires_photo: taskForm.requires_photo,
     active: taskForm.active,
     active_weekdays: task_type === 'daily' ? [...taskForm.active_weekdays] : [1, 2, 3, 4, 5, 6, 7],
+    weekly_start_day: taskForm.weekly_start_day,
+    weekly_start_time: taskForm.weekly_start_time,
     streak_threshold_days: task_type === 'once' ? 7 : threshold,
     streak_bonus_percent: task_type === 'once' ? 0 : percent,
   }
@@ -1319,6 +1333,7 @@ onMounted(load)
                 <template v-if="task.reward_title"> · 专属 {{ task.reward_title }}</template>
                 <template v-if="task.requires_photo"> · 需照片</template>
                 <template v-if="task.task_type === 'daily'"> · {{ weekdayLabel(task.active_weekdays) }}</template>
+                <template v-if="task.task_type === 'weekly'"> · 周{{ weekdayOptions.find((day) => day.value === task.weekly_start_day)?.label }} {{ task.weekly_start_time }} 开始</template>
                 <template v-if="task.task_type !== 'once'">
                   <template v-if="task.streak_bonus_percent > 0">
                     · 连续 {{ task.streak_threshold_days }} {{ streakUnit(task.task_type) }} +{{ task.streak_bonus_percent }}%
@@ -1908,6 +1923,16 @@ onMounted(load)
               <option :value="false">停用</option>
             </select>
           </div>
+        </div>
+        <div v-if="taskAudience === 'child' && taskForm.task_type === 'weekly'" class="field">
+          <label for="weekly-start-day">每周开始时间</label>
+          <div class="field-row">
+            <select id="weekly-start-day" v-model.number="taskForm.weekly_start_day" class="native-input" aria-label="开始星期">
+              <option v-for="day in weekdayOptions" :key="day.value" :value="day.value">星期{{ day.label }}</option>
+            </select>
+            <input v-model="taskForm.weekly_start_time" class="native-input" type="time" step="60" required aria-label="开始时间" />
+          </div>
+          <p class="hint">按家庭时区，到点后显示并可打卡，持续至周日结束。</p>
         </div>
         <div v-if="taskForm.task_type === 'daily'" class="field">
           <label>适用星期</label>
