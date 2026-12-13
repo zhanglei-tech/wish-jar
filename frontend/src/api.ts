@@ -144,6 +144,8 @@ export const api = {
     request<Task>('/tasks', { method: 'POST', json: payload }),
   updateTask: (id: number, payload: Partial<TaskPayload>) =>
     request<Task>(`/tasks/${id}`, { method: 'PATCH', json: payload }),
+  deleteTask: (id: number) =>
+    request<{ message: string }>(`/tasks/${id}`, { method: 'DELETE' }),
   setTaskPaused: (id: number, paused: boolean) =>
     request<Task>(`/tasks/${id}/pause`, { method: 'PUT', json: { paused } }),
 
@@ -153,6 +155,8 @@ export const api = {
     request<ParentTask>('/parent-tasks', { method: 'POST', json: payload }),
   updateParentTask: (id: number, payload: ParentTaskUpdate) =>
     request<ParentTask>(`/parent-tasks/${id}`, { method: 'PATCH', json: payload }),
+  deleteParentTask: (id: number) =>
+    request<{ message: string }>(`/parent-tasks/${id}`, { method: 'DELETE' }),
   submitParentTask: (id: number, note: string) =>
     request<ParentTaskSubmission>(`/parent-tasks/${id}/submissions`, { method: 'POST', json: { note } }),
   remindParentTask: (id: number) =>

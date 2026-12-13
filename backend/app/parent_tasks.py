@@ -22,7 +22,7 @@ from .schemas import (
     ParentTaskSubmissionOut,
     ParentTaskUpdate,
 )
-from .services import _create_transaction, parse_weekdays, weekdays_to_string
+from .services import _create_transaction, parse_weekdays, soft_delete_task, weekdays_to_string
 from .timeutils import as_utc, period_key, to_local, utcnow
 
 
@@ -70,7 +70,9 @@ def serialize_submission(db: Session, row: ParentTaskSubmission, family_id: int)
 
 
 def list_tasks(db: Session, family_id: int, child_id: int | None) -> list[ParentTaskOut]:
-    query = select(ParentTask).where(ParentTask.family_id == family_id)
+    query = select(ParentTask).where(
+        ParentTask.family_id == family_id, ParentTask.deleted_at.is_(None),
+    )
     if child_id is not None:
         if not _member(db, child_id, family_id, ROLE_CHILD):
             raise ParentTaskError(404, "孩子不存在")
@@ -78,11 +80,20 @@ def list_tasks(db: Session, family_id: int, child_id: int | None) -> list[Parent
     return [serialize_task(db, task) for task in db.scalars(query.order_by(ParentTask.id.desc()))]
 
 
-def _get_task(db: Session, task_id: int, family_id: int) -> ParentTask:
+def _get_task(
+    db: Session, task_id: int, family_id: int, *, include_deleted: bool = False,
+) -> ParentTask:
     task = db.get(ParentTask, task_id)
     if not task or task.family_id != family_id:
         raise ParentTaskError(404, "家长任务不存在")
+    if task.deleted_at is not None and not include_deleted:
+        raise ParentTaskError(404, "家长任务不存在")
     return task
+
+
+def delete_task(db: Session, parent: Member, task_id: int) -> None:
+    task = _get_task(db, task_id, parent.family_id, include_deleted=True)
+    soft_delete_task(task)
 
 
 def create_task(db: Session, parent: Member, payload: ParentTaskCreate) -> ParentTaskOut:
@@ -121,7 +132,7 @@ def _active_members(db: Session, task: ParentTask) -> bool:
 
 
 def _open_period(db: Session, task: ParentTask, settings: Settings, now: datetime) -> str:
-    if not task.active or not _active_members(db, task):
+    if task.deleted_at is not None or not task.active or not _active_members(db, task):
         raise ParentTaskError(409, "该家长任务不可用")
     if not _applies(task, settings, now):
         raise ParentTaskError(409, "今天不是这个任务的适用日")
@@ -166,7 +177,7 @@ def confirm(db: Session, child: Member, submission_id: int) -> ParentTaskSubmiss
     row = db.get(ParentTaskSubmission, submission_id)
     if row is None:
         raise ParentTaskError(404, "打卡不存在")
-    _get_task(db, row.task_id, child.family_id)
+    _get_task(db, row.task_id, child.family_id, include_deleted=True)
     if row.child_id != child.id:
         raise ParentTaskError(403, "只有受益孩子可以确认")
     now = utcnow()
@@ -270,7 +281,8 @@ def current_cards(db: Session, actor: Member, settings: Settings) -> list[Parent
     is_parent = actor.role == ROLE_PARENT
     owner = ParentTask.assigned_parent_id if is_parent else ParentTask.child_id
     tasks = db.scalars(select(ParentTask).where(
-        ParentTask.family_id == actor.family_id, ParentTask.active.is_(True), owner == actor.id,
+        ParentTask.family_id == actor.family_id, ParentTask.active.is_(True),
+        ParentTask.deleted_at.is_(None), owner == actor.id,
     ).order_by(ParentTask.id)).all()
     now = utcnow()
     cards = []

@@ -8,6 +8,7 @@ from .auth import get_db, get_settings, require_child, require_parent
 from .config import Settings
 from .models import Member
 from .schemas import (
+    MessageOut,
     ParentTaskCreate,
     ParentTaskDepositBalance,
     ParentTaskDepositCreate,
@@ -65,6 +66,17 @@ def update_parent_task(
 ):
     with _handle(db, current):
         return parent_tasks.update_task(db, current, task_id, payload)
+
+
+@router.delete("/parent-tasks/{task_id}", response_model=MessageOut)
+def delete_parent_task(
+    task_id: int,
+    current: Member = Depends(require_parent),
+    db: Session = Depends(get_db),
+):
+    with _handle(db, current):
+        parent_tasks.delete_task(db, current, task_id)
+    return MessageOut(message="任务已删除")
 
 
 @router.post("/parent-tasks/{task_id}/submissions", response_model=ParentTaskSubmissionOut, status_code=201)

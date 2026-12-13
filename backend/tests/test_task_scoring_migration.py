@@ -14,7 +14,7 @@ def test_task_scoring_migrates_empty_and_existing_databases(tmp_path, monkeypatc
 
     empty = tmp_path / "empty.db"
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{empty}")
-    command.upgrade(config, "head")
+    command.upgrade(config, "20261210_010000")
     with closing(sqlite3.connect(empty)) as db:
         assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [("20261210_010000",)]
 

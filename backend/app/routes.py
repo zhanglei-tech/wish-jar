@@ -153,6 +153,7 @@ from .services import (
     serialize_member,
     serialize_redemption,
     serialize_reward,
+    soft_delete_task,
     serialize_submission,
     serialize_task,
     serialize_transaction,
@@ -727,7 +728,7 @@ def list_tasks(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> list[TaskOut]:
-    stmt = select(Task)
+    stmt = select(Task).where(Task.deleted_at.is_(None))
     if current.role == ROLE_CHILD:
         stmt = stmt.where(Task.child_id == current.id, Task.active.is_(True))
     else:
@@ -812,7 +813,7 @@ def update_task(
 ) -> TaskOut:
     begin_serialized_write(db)
     task = db.get(Task, task_id)
-    if task is None or task.family_id != current.family_id:
+    if task is None or task.family_id != current.family_id or task.deleted_at is not None:
         raise _not_found("任务不存在")
     data = payload.model_dump(exclude_unset=True, exclude={"scoring"})
     data = {key: value for key, value in data.items() if value is not None or key in ("goal_id", "reward_id")}
@@ -845,6 +846,21 @@ def update_task(
     return serialize_task(db, task, settings)
 
 
+@router.delete("/tasks/{task_id}", response_model=MessageOut)
+def delete_task(
+    task_id: int,
+    current: Member = Depends(require_parent),
+    db: Session = Depends(get_db),
+) -> MessageOut:
+    begin_serialized_write(db)
+    task = db.get(Task, task_id)
+    if task is None or task.family_id != current.family_id:
+        raise _not_found("任务不存在")
+    soft_delete_task(task)
+    db.commit()
+    return MessageOut(message="任务已删除")
+
+
 @router.put("/tasks/{task_id}/pause", response_model=TaskOut)
 def update_task_pause(
     task_id: int,
@@ -855,7 +871,7 @@ def update_task_pause(
 ) -> TaskOut:
     begin_serialized_write(db)
     task = db.get(Task, task_id)
-    if task is None or task.family_id != current.family_id:
+    if task is None or task.family_id != current.family_id or task.deleted_at is not None:
         raise _not_found("任务不存在")
     try:
         set_task_paused(db, task, payload.paused, local_today(settings))
@@ -882,7 +898,7 @@ def create_submission(
     settings: Settings = Depends(get_settings),
 ) -> SubmissionOut:
     task = db.get(Task, task_id)
-    if task is None or task.family_id != current.family_id:
+    if task is None or task.family_id != current.family_id or task.deleted_at is not None:
         raise _not_found("任务不存在")
     if current.role == ROLE_CHILD and task.child_id != current.id:
         raise HTTPException(
@@ -922,7 +938,7 @@ def backfill_submission_endpoint(
     settings: Settings = Depends(get_settings),
 ) -> SubmissionOut:
     task = db.get(Task, payload.task_id)
-    if task is None or task.family_id != current.family_id:
+    if task is None or task.family_id != current.family_id or task.deleted_at is not None:
         raise _not_found("任务不存在")
     try:
         begin_serialized_write(db)

@@ -781,6 +781,30 @@ async function toggleTaskPause(task: Task) {
   }
 }
 
+function deleteTask(task: Task | ParentTask, audience: Role) {
+  dialog.warning({
+    title: '删除这个任务？',
+    content: `删除「${task.title}」后，任务将从列表移除，无法继续打卡。历史打卡和积分保留，待审核或待确认的记录仍可处理。`,
+    positiveText: '删除',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      try {
+        if (audience === 'parent') {
+          await api.deleteParentTask(task.id)
+          parentTasks.value = parentTasks.value.filter((row) => row.id !== task.id)
+        } else {
+          await api.deleteTask(task.id)
+          tasks.value = tasks.value.filter((row) => row.id !== task.id)
+        }
+        message.success('任务已删除')
+      } catch (err) {
+        message.error(err instanceof Error ? err.message : '删除失败')
+        return false
+      }
+    },
+  })
+}
+
 function weekdayLabel(days: number[]) {
   if (days.length === 7) return '每天'
   return days.map((day) => `周${weekdayOptions.find((item) => item.value === day)?.label ?? day}`).join('、')
@@ -1308,13 +1332,15 @@ onMounted(load)
             <div class="row-actions">
               <n-button
                 v-if="task.task_type === 'daily' && (task.active || task.pause_status !== 'normal')"
+                class="parent-task-control"
                 size="small"
                 tertiary
                 :loading="updatingTaskPause === task.id"
                 :disabled="updatingTaskPause !== null"
                 @click="toggleTaskPause(task)"
               >{{ task.pause_status === 'normal' ? '暂停' : task.pause_status === 'scheduled' ? '取消暂停' : '恢复任务' }}</n-button>
-              <n-button size="small" tertiary @click="openEditTask(task)">编辑</n-button>
+              <n-button class="parent-task-control" size="small" tertiary @click="openEditTask(task)">编辑</n-button>
+              <n-button class="parent-task-control" size="small" tertiary type="error" @click="deleteTask(task, 'child')">删除</n-button>
             </div>
           </div>
         </div>
@@ -1342,7 +1368,8 @@ onMounted(load)
                 </span>
               </div>
               <div class="row-actions">
-                <n-button size="small" tertiary @click="openEditParentTask(task)">编辑</n-button>
+                <n-button class="parent-task-control" size="small" tertiary @click="openEditParentTask(task)">编辑</n-button>
+                <n-button class="parent-task-control" size="small" tertiary type="error" @click="deleteTask(task, 'parent')">删除</n-button>
               </div>
             </div>
           </div>

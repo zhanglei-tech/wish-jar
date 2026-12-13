@@ -355,6 +355,8 @@ def _open_task_pause(task: Task) -> TaskPausePeriod | None:
 
 
 def set_task_paused(db: Session, task: Task, paused: bool, today: date) -> None:
+    if task.deleted_at is not None:
+        raise ValueError("任务已删除")
     if task.task_type != TASK_DAILY:
         raise ValueError("只有每日任务可以暂停和恢复")
     current = _open_task_pause(task)
@@ -414,7 +416,10 @@ def configure_task_scoring(task: Task, task_type: str, scoring: TaskScoring, act
 def task_streak_days(
     db: Session, task: Task, settings: Settings, upto: date | None = None
 ) -> int:
-    if not task.active or task.task_type not in (TASK_DAILY, TASK_WEEKLY):
+    if task.task_type not in (TASK_DAILY, TASK_WEEKLY):
+        return 0
+    # Pending submissions remain eligible for their historical bonus after deletion.
+    if not task.active and (task.deleted_at is None or upto is None):
         return 0
     stmt = select(Submission).where(
         Submission.task_id == task.id,
@@ -1225,6 +1230,12 @@ def _record_submission(
     return submission
 
 
+def soft_delete_task(task: Task | ParentTask) -> None:
+    if task.deleted_at is None:
+        task.deleted_at = utcnow()
+    task.active = False
+
+
 def submit_task(
     db: Session,
     task: Task,
@@ -1235,6 +1246,8 @@ def submit_task(
     *,
     tier_name: str | None = None,
 ) -> Submission:
+    if task.deleted_at is not None:
+        raise ValueError("任务已删除")
     if not task.active:
         raise ValueError("任务已停用")
     if task.requires_photo and not photo_path:
@@ -1274,6 +1287,8 @@ def backfill_submission(
     tier_name: str | None = None,
 ) -> Submission:
     """家长补记过去漏记的每日任务，等同代记：立即通过并入账。"""
+    if task.deleted_at is not None:
+        raise ValueError("任务已删除")
     if not task.active:
         raise ValueError("任务已停用")
     if task.task_type != TASK_DAILY:
@@ -1742,6 +1757,8 @@ def _task_expected_count(
     created = to_local(task.created_at, settings).date()
     effective_start = max(start, created)
     effective_end = min(end, local_today(settings))
+    if task.deleted_at is not None:
+        effective_end = min(effective_end, to_local(task.deleted_at, settings).date())
     if effective_start > effective_end:
         return 0
     if task.task_type == "once":
@@ -1949,7 +1966,11 @@ def get_today_tasks(
 ) -> list[TodayTaskOut]:
     tasks = db.scalars(
         select(Task)
-        .where(Task.child_id == child.id, Task.active.is_(True))
+        .where(
+            Task.child_id == child.id,
+            Task.active.is_(True),
+            Task.deleted_at.is_(None),
+        )
         .order_by(Task.created_at)
     ).all()
     result: list[TodayTaskOut] = []
