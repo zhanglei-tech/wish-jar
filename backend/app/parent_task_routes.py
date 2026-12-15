@@ -88,7 +88,7 @@ def submit_parent_task(
     settings: Settings = Depends(get_settings),
 ):
     with _handle(db, current):
-        return parent_tasks.submit(db, current, task_id, payload.note, settings)
+        return parent_tasks.submit(db, current, task_id, payload, settings)
 
 
 @router.post("/parent-tasks/{task_id}/reminders", status_code=204)

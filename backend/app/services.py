@@ -8,6 +8,7 @@ from pathlib import Path
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
+from .challenges import ChallengeConfig, challenge_can_award, challenge_progress, is_completed, make_entry
 from .config import Settings
 from .constants import (
     BADGE_ACHIEVEMENT,
@@ -359,6 +360,8 @@ def set_task_paused(db: Session, task: Task, paused: bool, today: date) -> None:
         raise ValueError("任务已删除")
     if task.task_type != TASK_DAILY:
         raise ValueError("只有每日任务可以暂停和恢复")
+    if task.challenge is not None:
+        raise ValueError("连续挑战可在任务编辑中停用")
     current = _open_task_pause(task)
     day = today.isoformat()
     if paused and current is None:
@@ -476,7 +479,11 @@ def task_streak_days(
 def serialize_task(db: Session, task: Task, settings: Settings | None = None) -> TaskOut:
     goal = db.get(Goal, task.goal_id) if task.goal_id else None
     reward = db.get(Reward, task.reward_id) if task.reward_id else None
-    streak = task_streak_days(db, task, settings) if settings else 0
+    streak = task_streak_days(db, task, settings) if settings and task.challenge is None else 0
+    progress = (
+        challenge_progress(db, task.id, task.challenge["days"], local_today(settings))
+        if task.challenge is not None and settings is not None else None
+    )
     pause_status = "normal"
     current = _open_task_pause(task) if task.task_type == TASK_DAILY else None
     if settings is not None and current is not None:
@@ -507,6 +514,8 @@ def serialize_task(db: Session, task: Task, settings: Settings | None = None) ->
         active=task.active,
         pause_status=pause_status,
         scoring=read_scoring(task.scoring),
+        challenge=task.challenge,
+        challenge_progress=progress,
     )
 
 
@@ -532,8 +541,9 @@ def serialize_submission(
         completed_on=completed_on,
         backfilled=_is_backfill(submission, settings),
         scoring_tier=submission.scoring_tier,
+        challenge_entry=submission.challenge_entry,
         completed_at=as_utc(submission.completed_at),
-        submitted_at=submission.submitted_at,
+        submitted_at=as_utc(submission.submitted_at),
         reviewed_by_id=submission.reviewed_by_id,
         reviewed_at=submission.reviewed_at,
         review_note=submission.review_note,
@@ -1139,6 +1149,18 @@ def _approve_submission(
     submission.bonus_points = 0
     submission.bonus_percent = 0
     completed_on = submission_local_date(submission, settings)
+    if task.challenge is not None:
+        submission.points_awarded = 0
+        db.flush()
+        if challenge_can_award(db, task.id, task.challenge["days"], completed_on):
+            submission.points_awarded = task.points
+            _create_transaction(
+                db, family_id=task.family_id, child_id=task.child_id, delta=task.points,
+                kind="task", note=f"完成连续挑战：{task.title}", ref_type="submission",
+                ref_id=submission.id,
+            )
+        _sync_submission_progress(db, task, settings)
+        return
     backfilled = _is_backfill(submission, settings)
     # 补卡的积分归属完成日期而非补卡操作日，避免跨周补记时统计错周。
     earned_at = None
@@ -1189,6 +1211,10 @@ def _approve_submission(
                 created_at=earned_at,
             )
 
+    _sync_submission_progress(db, task, settings)
+
+
+def _sync_submission_progress(db: Session, task: Task, settings: Settings) -> None:
     db.flush()
     child = db.get(Member, task.child_id)
     if child is not None:
@@ -1211,6 +1237,8 @@ def _record_submission(
     tier_name: str | None,
     *,
     duplicate_message: str = "该任务本周期已提交",
+    challenge_entry: dict | None = None,
+    challenge_version: datetime | None = None,
 ) -> Submission:
     submission = db.scalar(
         select(Submission).where(
@@ -1218,7 +1246,12 @@ def _record_submission(
             Submission.period_key == key,
         )
     )
-    if submission is not None and submission.status != SUBMISSION_REJECTED:
+    if challenge_version is not None:
+        if submission is None or as_utc(submission.submitted_at) != as_utc(challenge_version) or (
+            submitter.role != ROLE_PARENT and submission.submitted_by_id != submitter.id
+        ):
+            raise ValueError("只能更正本人当天的最新记录，请刷新后再试")
+    elif submission is not None and submission.status != SUBMISSION_REJECTED:
         raise ValueError(duplicate_message)
     tier = select_tier(scoring, tier_name)
     if submission is None:
@@ -1228,7 +1261,8 @@ def _record_submission(
     submission.submitted_by_id = submitter.id
     submission.submitted_at = now
     submission.note = note
-    submission.photo_path = photo_path
+    submission.photo_path = photo_path or (submission.photo_path if challenge_version is not None else None)
+    submission.challenge_entry = challenge_entry
     submission.scoring_tier = {"label": tier.name, "points": tier.points} if tier is not None else None
     # completed_at is retained only for historical timed submissions. New
     # submissions use the period key and do not accept a completion time.
@@ -1258,12 +1292,14 @@ def submit_task(
     settings: Settings,
     *,
     tier_name: str | None = None,
+    challenge_value: str | None = None,
+    challenge_version: datetime | None = None,
 ) -> Submission:
     if task.deleted_at is not None:
         raise ValueError("任务已删除")
     if not task.active:
         raise ValueError("任务已停用")
-    if task.requires_photo and not photo_path:
+    if task.requires_photo and not photo_path and challenge_version is None:
         raise ValueError("该任务需要上传照片")
     now = utcnow()
     local = to_local(now, settings)
@@ -1281,8 +1317,15 @@ def submit_task(
     key = period_key(task.task_type, settings, at=now)
     scoring = read_scoring(task.scoring)
 
+    config = ChallengeConfig.model_validate(task.challenge) if task.challenge is not None else None
+    if challenge_version is not None and (config is None or config.input != "number"):
+        raise ValueError("只有当天的数值挑战打卡可以更正")
+    if config is not None and is_completed(db, task.id):
+        raise ValueError("连续挑战已完成")
+    entry = make_entry(config, challenge_value)
     submission = _record_submission(
-        db, task, submitter, key, now, note, photo_path, scoring, tier_name
+        db, task, submitter, key, now, note, photo_path, scoring, tier_name,
+        challenge_entry=entry, challenge_version=challenge_version,
     )
     if submitter.role == ROLE_PARENT or not child.approval_required:
         _approve_submission(db, submission, task, submitter, settings)
@@ -1309,6 +1352,8 @@ def backfill_submission(
         raise ValueError("任务已停用")
     if task.task_type != TASK_DAILY:
         raise ValueError("只有每日任务可以补卡")
+    if task.challenge is not None:
+        raise ValueError("连续挑战不支持补卡")
     today = local_today(settings)
     if completed_on >= today:
         raise ValueError("只能补记今天以前的日期")
@@ -1903,8 +1948,15 @@ def build_stats(
     tasks = db.scalars(
         select(Task).where(Task.child_id == child.id)
     ).all()
+    completed_challenges = {task.id for task in tasks if task.challenge is not None and is_completed(db, task.id)}
+    last_checkins = dict(db.execute(
+        select(Submission.task_id, func.max(Submission.period_key))
+        .where(Submission.task_id.in_(completed_challenges)).group_by(Submission.task_id)
+    ).tuples().all()) if completed_challenges else {}
     expected = sum(
-        _task_expected_count(task, start, end, settings) for task in tasks
+        _task_expected_count(task, start, min(end, date.fromisoformat(last_checkins[task.id]))
+                             if task.id in last_checkins else end, settings)
+        for task in tasks
     )
     approved_rows = db.scalars(
         select(Submission).where(
@@ -1978,7 +2030,7 @@ def _submission_status(submission: Submission | None) -> str:
 
 
 def get_today_tasks(
-    db: Session, child: Member, settings: Settings
+    db: Session, child: Member, settings: Settings, *, for_parent: bool = False,
 ) -> list[TodayTaskOut]:
     tasks = db.scalars(
         select(Task)
@@ -2016,6 +2068,14 @@ def get_today_tasks(
                 status=_submission_status(submission),
                 submission_id=submission.id if submission else None,
                 submitted_tier=submission.scoring_tier if submission else None,
+                challenge_entry=submission.challenge_entry if submission else None,
+                challenge_version=(
+                    as_utc(submission.submitted_at) if
+                    base.challenge and base.challenge.input == "number" and base.challenge_progress
+                    and not base.challenge_progress.completed and submission
+                    and submission.status != SUBMISSION_REJECTED
+                    and (for_parent or submission.submitted_by_id == child.id) else None
+                ),
             )
         )
     return result
@@ -2162,7 +2222,7 @@ def build_parent_dashboard(
     )
     today_tasks: list[TodayTaskOut] = []
     for child in children:
-        today_tasks.extend(get_today_tasks(db, child, settings))
+        today_tasks.extend(get_today_tasks(db, child, settings, for_parent=True))
     pending_wish_count = int(
         db.scalar(
             select(func.count(Wish.id)).where(

@@ -157,8 +157,8 @@ export const api = {
     request<ParentTask>(`/parent-tasks/${id}`, { method: 'PATCH', json: payload }),
   deleteParentTask: (id: number) =>
     request<{ message: string }>(`/parent-tasks/${id}`, { method: 'DELETE' }),
-  submitParentTask: (id: number, note: string) =>
-    request<ParentTaskSubmission>(`/parent-tasks/${id}/submissions`, { method: 'POST', json: { note } }),
+  submitParentTask: (id: number, note: string, options: TaskSubmitOptions = {}) =>
+    request<ParentTaskSubmission>(`/parent-tasks/${id}/submissions`, { method: 'POST', json: { note, ...options } }),
   remindParentTask: (id: number) =>
     request<void>(`/parent-tasks/${id}/reminders`, { method: 'POST' }),
   depositParentTaskPoints: (childId: number, amount: number, lastDepositId: number | null) =>
@@ -173,6 +173,8 @@ export const api = {
     form.set('note', note)
     if (photo) form.set('photo', photo)
     if (options.tier_name) form.set('tier_name', options.tier_name)
+    if (options.challenge_value !== undefined) form.set('challenge_value', options.challenge_value)
+    if (options.challenge_version) form.set('challenge_version', options.challenge_version)
     return request<Submission>('/submissions', { method: 'POST', body: form })
   },
   backfillTask: (taskId: number, completedOn: string, note: string, options: TaskBackfillOptions = {}) =>

@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { NButton, NSpin, useMessage } from 'naive-ui'
 import { useRouter } from 'vue-router'
 import { api } from '../api'
+import { challengeProgressLabel, challengeRuleLabel } from '../challenges'
 import ChildNav from '../components/ChildNav.vue'
 import EmptyState from '../components/EmptyState.vue'
 import LevelBadge from '../components/LevelBadge.vue'
@@ -85,6 +86,9 @@ function taskClass(task: TodayTask) {
 }
 
 function statusText(task: TodayTask) {
+  if (task.challenge_progress?.completed) return '挑战完成'
+  if (task.challenge_version) return task.status === 'pending' ? '待审核 · 更正' : '更正记录'
+  if (task.challenge && task.status === 'done') return '今日已打卡'
   if (task.status === 'done') return '已存入'
   if (task.status === 'pending') return '等家长看看'
   if (!canLogTask(task)) return '暂不可打卡'
@@ -110,7 +114,12 @@ async function submit(note: string, photo: File | null, options: TaskSubmitOptio
   submitting.value = true
   try {
     const result = await api.submitTask(activeTask.value.id, note, photo, options)
-    message.success(result.status === 'approved' ? '已完成，积分存进心愿罐啦' : '已提交，等家长看看就有积分啦')
+    if (result.challenge_entry) {
+      message.success(result.status === 'pending' ? '已提交，等家长审核' : result.points_awarded > 0
+        ? `挑战完成，获得 ${result.points_awarded} 积分` : '今天的挑战打卡已记录')
+    } else {
+      message.success(result.status === 'approved' ? '已完成，积分存进心愿罐啦' : '已提交，等家长看看就有积分啦')
+    }
     showSubmit.value = false
     await load()
   } catch (err) {
@@ -198,10 +207,13 @@ async function submit(note: string, photo: File | null, options: TaskSubmitOptio
           <span class="task-emoji">{{ taskEmoji(task) }}</span>
           <div class="task-main">
             <h3>{{ task.title }}</h3>
-            <p>{{ task.description || '完成后就能获得积分' }}</p>
+            <p>{{ task.description || (task.challenge ? challengeRuleLabel(task.challenge) : '完成后就能获得积分') }}</p>
             <div class="task-meta">
-              <span v-if="!task.submitted_tier && scoringFor(task).mode === 'fixed'" class="points">+{{ task.points }} 积分</span>
-              <span class="pill">{{ taskTypeLabel(task.task_type) }}</span>
+              <span v-if="task.challenge" class="points">挑战完成 +{{ task.points }} 积分</span>
+              <span v-else-if="!task.submitted_tier && scoringFor(task).mode === 'fixed'" class="points">+{{ task.points }} 积分</span>
+              <span v-if="task.challenge_progress" class="pill teal">{{ challengeProgressLabel(task.challenge_progress) }}</span>
+              <span v-else class="pill">{{ taskTypeLabel(task.task_type) }}</span>
+              <span v-if="task.status === 'done' && task.challenge_entry && !task.challenge_entry.qualifies" class="pill amber">今日未达标</span>
               <span v-if="task.goal_title" class="pill teal">{{ task.goal_title }}</span>
               <span v-if="task.reward_title" class="pill amber">专属 {{ task.reward_title }}</span>
               <span v-if="task.status === 'rejected' && !canLogTask(task)" class="pill amber">上次已驳回</span>
@@ -219,7 +231,8 @@ async function submit(note: string, photo: File | null, options: TaskSubmitOptio
                 连续 {{ task.streak_threshold_days }} {{ streakUnit(task.task_type) }} +{{ task.streak_bonus_percent }}%
               </span>
             </div>
-            <TaskScoringDetails :task="task" />
+            <p v-if="task.challenge && task.description">{{ challengeRuleLabel(task.challenge) }}</p>
+            <TaskScoringDetails v-if="!task.challenge" :task="task" />
           </div>
           <span class="task-action">{{ statusText(task) }}</span>
         </button>
@@ -239,11 +252,11 @@ async function submit(note: string, photo: File | null, options: TaskSubmitOptio
         >
           <div class="goal-top">
             <h3 class="goal-title">{{ card.task.title }}</h3>
-            <span class="points">任务分值 {{ card.task.points }} 分</span>
+            <span class="points">{{ card.challenge_progress ? '挑战奖励' : '任务分值' }} {{ card.task.points }} 分</span>
           </div>
           <p v-if="card.task.description" class="goal-description">{{ card.task.description }}</p>
           <div class="parent-task-row">
-            <span class="muted">{{ card.task.assigned_parent_name }} · {{ taskTypeLabel(card.task.task_type) }}</span>
+            <span class="muted">{{ card.task.assigned_parent_name }} · {{ card.challenge_progress ? challengeProgressLabel(card.challenge_progress) : taskTypeLabel(card.task.task_type) }}</span>
             <n-button
               v-if="card.status === 'todo' && !card.reminded"
               class="parent-task-control"

@@ -189,6 +189,7 @@ class Task(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False
     )
+    challenge: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
 
 
 class Submission(Base):
@@ -229,6 +230,7 @@ class Submission(Base):
     points_awarded: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     bonus_points: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     bonus_percent: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    challenge_entry: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
 
 
 class ParentTask(Base):
@@ -258,6 +260,7 @@ class ParentTask(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False
     )
+    challenge: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
 
 
 class ParentTaskSubmission(Base):
@@ -287,6 +290,7 @@ class ParentTaskSubmission(Base):
     confirmed_by_id: Mapped[int | None] = mapped_column(
         ForeignKey("members.id"), nullable=True
     )
+    challenge_entry: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
 
 
 class ParentTaskReminder(Base):

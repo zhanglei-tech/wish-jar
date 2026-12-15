@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { NButton, NInput, NModal } from 'naive-ui'
+import { challengeRuleLabel, validChallengeValue } from '../challenges'
+import ChallengeEntryInput from './ChallengeEntryInput.vue'
 import TaskScoringDetails from './TaskScoringDetails.vue'
 import { canLogTask, scoringFor } from '../taskScoring'
 import type { TaskSubmitOptions, TodayTask } from '../types'
@@ -29,12 +31,14 @@ const photoName = ref('')
 const fileError = ref('')
 const fileInput = ref<HTMLInputElement | null>(null)
 const tierName = ref('')
+const challengeValue = ref('')
 const scoring = computed(() => props.task ? scoringFor(props.task) : null)
 
 const canSubmit = computed(() => {
   const task = props.task
   if (props.busy || !task || !canLogTask(task)) return false
-  if (task.requires_photo && !photo.value) return false
+  if (task.requires_photo && !photo.value && !task.challenge_version) return false
+  if (!validChallengeValue(task.challenge, challengeValue.value)) return false
   if (scoring.value?.mode === 'manual' && !scoring.value.tiers.some((tier) => tier.name === tierName.value)) return false
   return true
 })
@@ -48,6 +52,7 @@ watch(
       photoName.value = ''
       fileError.value = ''
       tierName.value = ''
+      challengeValue.value = props.task?.challenge_version ? props.task.challenge_entry?.value ?? '' : ''
     }
   },
   { immediate: true },
@@ -91,6 +96,8 @@ function submit() {
   if (!canSubmit.value) return
   const options: TaskSubmitOptions = {}
   if (scoring.value?.mode === 'manual') options.tier_name = tierName.value
+  if (props.task?.challenge && props.task.challenge.input !== 'confirm') options.challenge_value = challengeValue.value
+  if (props.task?.challenge_version) options.challenge_version = props.task.challenge_version
   emit('submit', note.value.trim(), photo.value, options)
 }
 </script>
@@ -107,7 +114,8 @@ function submit() {
     <div class="modal-form">
       <div class="form-heading">
         <h2>{{ props.task?.title || '记录完成' }}</h2>
-        <p v-if="props.task && scoring?.mode === 'fixed'">
+        <p v-if="props.task?.challenge">{{ challengeRuleLabel(props.task.challenge) }} · 完成后 +{{ props.task.points }} 积分</p>
+        <p v-else-if="props.task && scoring?.mode === 'fixed'">
           完成后可获得 <strong>+{{ props.task.points }} 积分</strong>
           <span v-if="props.task.requires_photo"> · 需要一张照片凭证</span>
         </p>
@@ -116,6 +124,8 @@ function submit() {
         </p>
         <TaskScoringDetails v-if="props.task" :task="props.task" />
       </div>
+
+      <ChallengeEntryInput v-if="props.task?.challenge" v-model="challengeValue" :config="props.task.challenge" :disabled="props.busy" />
 
       <div v-if="scoring?.mode === 'manual'" class="field">
         <label for="task-submit-tier">完成档位</label>

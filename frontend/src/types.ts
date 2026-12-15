@@ -101,7 +101,35 @@ export interface ScoringTier {
   points: number
 }
 
+export interface ChallengeBound {
+  value: string
+  inclusive: boolean
+}
+
+export interface ChallengeConfig {
+  days: number
+  input: 'confirm' | 'choice' | 'number'
+  rule: 'record' | 'qualify'
+  options: { label: string; qualifies: boolean }[]
+  unit: string
+  lower: ChallengeBound | null
+  upper: ChallengeBound | null
+}
+
+export interface ChallengeEntry {
+  value: string | null
+  qualifies: boolean
+}
+
+export interface ChallengeProgress {
+  days: number
+  target: number
+  completed: boolean
+}
+
 export interface TaskSubmitOptions {
+  challenge_value?: string
+  challenge_version?: string
   tier_name?: string
 }
 
@@ -131,6 +159,8 @@ export interface Task {
   active: boolean
   pause_status: 'normal' | 'scheduled' | 'paused'
   scoring: TaskScoring
+  challenge: ChallengeConfig | null
+  challenge_progress: ChallengeProgress | null
 }
 
 export interface TodayTask extends Task {
@@ -138,6 +168,8 @@ export interface TodayTask extends Task {
   status: TaskStatus
   submission_id: number | null
   submitted_tier: ScoringTier | null
+  challenge_entry: ChallengeEntry | null
+  challenge_version: string | null
 }
 
 export interface ParentTaskPayload {
@@ -149,6 +181,7 @@ export interface ParentTaskPayload {
   task_type: TaskType
   active_weekdays: number[]
   active: boolean
+  challenge?: ChallengeConfig | null
 }
 
 export type ParentTaskUpdate = Partial<Pick<ParentTaskPayload,
@@ -166,6 +199,9 @@ export interface ParentTaskCard {
   period_key: string
   status: 'todo' | 'pending' | 'done'
   reminded: boolean
+  challenge_version: string | null
+  challenge_progress: ChallengeProgress | null
+  challenge_entry: ChallengeEntry | null
 }
 
 export interface ParentTaskDepositBalance {
@@ -187,6 +223,7 @@ export interface ParentTaskSubmission {
   period_key: string
   submitted_at: string
   confirmed_at: string | null
+  challenge_entry: ChallengeEntry | null
 }
 
 export interface Submission {
@@ -211,6 +248,7 @@ export interface Submission {
   bonus_points: number
   bonus_percent: number
   scoring_tier: ScoringTier | null
+  challenge_entry: ChallengeEntry | null
 }
 
 export interface Transaction {
@@ -470,6 +508,7 @@ export interface GoalPayload {
 }
 
 export interface TaskPayload {
+  challenge?: ChallengeConfig | null
   child_id: number
   goal_id: number | null
   reward_id: number | null
@@ -528,6 +567,7 @@ export interface MatchPayload {
 }
 
 export interface ReviewPayload {
+  challenge_version?: string
   approve: boolean
   note: string
 }

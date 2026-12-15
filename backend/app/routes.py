@@ -36,7 +36,7 @@ from .backup import backup_database
 from .config import Settings
 from .db import begin_serialized_write
 from .task_scoring import read_scoring
-from .timeutils import local_today
+from .timeutils import as_utc, local_today
 from .constants import (
     GOAL_ACTIVE,
     GOAL_COMPLETED,
@@ -775,6 +775,11 @@ def create_task(
     if payload.task_type not in TASK_TYPES:
         raise _bad_request("任务周期不正确")
     _check_reward_link(db, current, payload.reward_id)
+    if payload.challenge is not None and (
+        payload.task_type != TASK_DAILY or payload.active_weekdays != list(range(1, 8))
+        or payload.points < 1 or payload.scoring.mode != "fixed" or payload.streak_bonus_percent
+    ):
+        raise _bad_request("连续挑战须每天开放，设置固定奖励积分，且不能叠加连续完成奖励")
     task = Task(
         family_id=current.family_id,
         child_id=child.id,
@@ -791,12 +796,13 @@ def create_task(
         streak_threshold_days=payload.streak_threshold_days,
         streak_bonus_percent=(
             payload.streak_bonus_percent if payload.streak_bonus_percent is not None
-            else (25 if payload.task_type == TASK_DAILY else 0)
+            else (25 if payload.task_type == TASK_DAILY and payload.challenge is None else 0)
         ),
         active=payload.active,
     )
     try:
         configure_task_scoring(task, task.task_type, payload.scoring, task.active)
+        task.challenge = payload.challenge.model_dump(mode="json") if payload.challenge else None
     except ValueError as exc:
         raise _bad_request(str(exc)) from exc
     db.add(task)
@@ -831,6 +837,12 @@ def update_task(
         _check_reward_link(db, current, data["reward_id"])
     if "active_weekdays" in data:
         data["active_weekdays"] = weekdays_to_string(data["active_weekdays"])
+    if task.challenge is not None:
+        fixed_fields = ("task_type", "points", "active_weekdays", "streak_bonus_percent")
+        if any(field in data and data[field] != getattr(task, field) for field in fixed_fields) or (
+            payload.scoring is not None and payload.scoring.mode != "fixed"
+        ):
+            raise _bad_request("挑战规则创建后固定，如需调整请新建挑战")
     task_type = data.get("task_type", task.task_type)
     if task_type == TASK_WEEKLY and task_type != task.task_type:
         data.setdefault("streak_bonus_percent", 0)
@@ -895,6 +907,8 @@ def create_submission(
     note: str = Form(default=""),
     photo: UploadFile | None = File(default=None),
     tier_name: str | None = Form(default=None, max_length=100),
+    challenge_value: str | None = Form(default=None, max_length=100),
+    challenge_version: datetime | None = Form(default=None),
     current: Member = Depends(get_current_member),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
@@ -921,7 +935,7 @@ def create_submission(
         db.refresh(task)
         submission = submit_task(
             db, task, current, note, photo_path, settings,
-            tier_name=tier_name,
+            tier_name=tier_name, challenge_value=challenge_value, challenge_version=challenge_version,
         )
         db.commit()
     except ValueError as exc:
@@ -1037,6 +1051,8 @@ def review_submission_endpoint(
         ).all()
     ]:
         raise _not_found("提交记录不存在")
+    if payload.challenge_version is not None and as_utc(submission.submitted_at) != as_utc(payload.challenge_version):
+        raise HTTPException(409, detail="打卡记录已更正，请刷新后审核")
     try:
         review_submission(
             db, submission, current, payload.approve, payload.note, settings

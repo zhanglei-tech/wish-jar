@@ -9,6 +9,8 @@ import {
   useMessage,
 } from 'naive-ui'
 import { api, ApiError } from '../api'
+import { challengeProgressLabel, challengeRuleLabel, validChallengeValue } from '../challenges'
+import ChallengeEntryInput from '../components/ChallengeEntryInput.vue'
 import EmptyState from '../components/EmptyState.vue'
 import ParentNav from '../components/ParentNav.vue'
 import TaskScoringDetails from '../components/TaskScoringDetails.vue'
@@ -75,27 +77,40 @@ watch(backfillTaskId, () => {
 const parentTaskOpen = ref(false)
 const parentTaskTarget = ref<ParentTaskCard | null>(null)
 const parentTaskNote = ref('')
+const parentChallengeValue = ref('')
 const parentTaskBusy = ref(false)
 
+function canCorrectParentTask(card: ParentTaskCard) {
+  return card.task.challenge?.input === 'number' && Boolean(card.challenge_entry) && !card.challenge_progress?.completed
+}
+
 function openParentTask(card: ParentTaskCard) {
-  if (card.status !== 'todo' || parentTaskBusy.value) return
+  if ((card.status !== 'todo' && !canCorrectParentTask(card)) || parentTaskBusy.value) return
   parentTaskTarget.value = card
   parentTaskNote.value = ''
+  parentChallengeValue.value = card.challenge_entry?.value ?? ''
   parentTaskOpen.value = true
 }
 
 async function submitParentTask() {
   const card = parentTaskTarget.value
-  if (!card || card.status !== 'todo' || parentTaskBusy.value) return
+  if (!card || (card.status !== 'todo' && !canCorrectParentTask(card)) || parentTaskBusy.value ||
+    !validChallengeValue(card.task.challenge, parentChallengeValue.value)) return
   parentTaskBusy.value = true
   try {
-    const submission = await api.submitParentTask(card.task.id, parentTaskNote.value.trim())
+    const config = card.task.challenge
+    const submission = await api.submitParentTask(card.task.id, parentTaskNote.value.trim(), {
+      challenge_value: config && config.input !== 'confirm' ? parentChallengeValue.value : undefined,
+      challenge_version: canCorrectParentTask(card) ? card.challenge_version ?? undefined : undefined,
+    })
     if (card.period_key === submission.period_key) {
       card.status = 'done'
       card.reminded = false
     }
     parentTaskOpen.value = false
-    message.success('已完成，积分可由你存入孩子的心愿罐')
+    message.success(submission.challenge_entry
+      ? submission.points > 0 ? `挑战完成，${submission.points} 积分可存入` : '今天的挑战打卡已记录'
+      : '已完成，积分可由你存入孩子的心愿罐')
     await load()
   } catch (err) {
     message.error(err instanceof Error ? err.message : '提交失败，请再试一次')
@@ -213,6 +228,7 @@ async function submitReview() {
       await api.reviewSubmission(target.id, {
         approve: reviewApprove.value,
         note: reviewNote.value.trim(),
+        challenge_version: 'challenge_entry' in target && target.challenge_entry ? target.submitted_at : undefined,
       })
     } else {
       await api.reviewRedemption(target.id, {
@@ -225,6 +241,10 @@ async function submitReview() {
     await load()
   } catch (err) {
     message.error(err instanceof Error ? err.message : '操作失败，请再试一次')
+    if (err instanceof ApiError && err.status === 409 && 'challenge_entry' in target && target.challenge_entry) {
+      reviewOpen.value = false
+      await load()
+    }
   } finally {
     reviewBusy.value = false
   }
@@ -233,14 +253,15 @@ async function submitReview() {
 async function recordQuick(task: TodayTask, note: string, photo?: File | null, options?: TaskSubmitOptions) {
   const result = await api.submitTask(task.id, note || '家长代记', photo, options)
   const bonus = result.bonus_points > 0 ? `（另有连续奖励 ${result.bonus_points} 分）` : ''
-  message.success(`已为 ${task.child_name} 记上 ${result.points_awarded} 分${bonus}`)
+  message.success(result.challenge_entry && result.points_awarded === 0
+    ? `已记录 ${task.child_name} 的挑战打卡` : `已为 ${task.child_name} 记上 ${result.points_awarded} 分${bonus}`)
   quickOpen.value = false
   await load()
 }
 
 async function quickLog(task: TodayTask) {
   if (!canLogTask(task) || quickLoggingId.value !== null) return
-  if (task.requires_photo || scoringFor(task).mode !== 'fixed') {
+  if (task.challenge || task.requires_photo || scoringFor(task).mode !== 'fixed') {
     quickTaskId.value = task.id
     quickOpen.value = true
     return
@@ -286,7 +307,7 @@ async function loadBackfillTasks() {
     const rows = await api.tasks(childId)
     if (childId !== backfillChildId.value) return
     backfillTasks.value = rows.filter(
-      (task) => task.task_type === 'daily' && task.active,
+      (task) => task.task_type === 'daily' && task.active && !task.challenge,
     )
     backfillTaskId.value = backfillTasks.value[0]?.id ?? null
   } catch (err) {
@@ -366,6 +387,8 @@ async function fulfill(redemption: Redemption) {
 }
 
 function taskStatus(task: TodayTask) {
+  if (task.challenge_progress?.completed) return '挑战已完成'
+  if (task.challenge && task.status === 'done') return '今日已打卡'
   if (task.status === 'done') return '已完成'
   if (task.status === 'pending') return '待审核'
   if (task.status === 'rejected') return '可重新提交'
@@ -495,6 +518,7 @@ async function adjustPoints() {
                 {{ submission.child_name }} ·
                 {{ formatDateTime(submission.submitted_at) }}
               </p>
+              <p v-if="submission.challenge_entry">挑战记录<template v-if="submission.challenge_entry.value !== null"> · {{ submission.challenge_entry.value }}</template> · {{ submission.challenge_entry.qualifies ? '符合计数条件' : '未达标' }}</p>
               <p v-if="submission.scoring_tier" class="review-tier">提交档位：{{ tierPointsLabel(submission.scoring_tier) }}</p>
                       <p v-if="submission.note">“{{ submission.note }}”</p>
               <img
@@ -599,7 +623,7 @@ async function adjustPoints() {
           <div class="panel-head">
             <div>
               <h2>我的家长任务</h2>
-              <p class="hint">提交后积分即可存入孩子的心愿罐。</p>
+              <p class="hint">已获得的积分可存入孩子的心愿罐。</p>
             </div>
           </div>
           <div v-if="dashboard.parent_task_deposit_balances?.length" class="review-list deposit-list">
@@ -629,20 +653,23 @@ async function adjustPoints() {
               <h3>{{ card.task.title }}</h3>
               <p v-if="card.task.description">{{ card.task.description }}</p>
               <p>
-                {{ card.task.child_name }} · {{ taskTypeLabel(card.task.task_type) }}
-                <template v-if="card.status === 'todo'"> · +{{ card.task.points }} 积分</template>
+                {{ card.task.child_name }} · {{ card.challenge_progress ? challengeProgressLabel(card.challenge_progress) : taskTypeLabel(card.task.task_type) }}
+                <template v-if="card.challenge_progress"> · 挑战奖励 {{ card.task.points }} 分</template>
+                <template v-else-if="card.status === 'todo'"> · +{{ card.task.points }} 积分</template>
               </p>
+              <p v-if="card.task.challenge">{{ challengeRuleLabel(card.task.challenge) }}</p>
+              <p v-if="card.challenge_entry && card.challenge_entry.value !== null">今天记录 {{ card.challenge_entry.value }} {{ card.task.challenge?.unit }}<template v-if="!card.challenge_entry.qualifies"> · 未达标</template></p>
               <div class="review-actions">
                 <span v-if="card.status === 'todo' && card.reminded" class="pill amber">孩子已提醒</span>
                 <n-button
-                  v-if="card.status === 'todo'"
+                  v-if="card.status === 'todo' || canCorrectParentTask(card)"
                   class="parent-task-control"
                   type="primary"
                   secondary
                   @click="openParentTask(card)"
-                >提交并完成</n-button>
+                >{{ canCorrectParentTask(card) ? '更正记录' : card.challenge_progress ? '打卡' : '提交并完成' }}</n-button>
                 <span v-else class="pill" :class="card.status === 'done' ? 'teal' : 'amber'">
-                  {{ card.status === 'done' ? '已完成' : '待完成' }}
+                  {{ card.challenge_progress?.completed ? '已获得挑战积分' : card.status === 'done' ? (card.challenge_progress ? '今日已打卡' : '已完成') : '待完成' }}
                 </span>
               </div>
             </article>
@@ -671,15 +698,17 @@ async function adjustPoints() {
               <div class="quick-task-main">
                 <strong>{{ task.title }}</strong>
                 <span>
-                  {{ task.child_name }} · {{ taskTypeLabel(task.task_type) }}
-                  <template v-if="!task.submitted_tier && scoringFor(task).mode === 'fixed'"> · +{{ task.points }} 分</template>
+                  {{ task.child_name }} · {{ task.challenge_progress ? challengeProgressLabel(task.challenge_progress) : taskTypeLabel(task.task_type) }}
+                  <template v-if="task.challenge"> · 挑战奖励 {{ task.points }} 分</template>
+                  <template v-else-if="!task.submitted_tier && scoringFor(task).mode === 'fixed'"> · +{{ task.points }} 分</template>
                   <template v-if="task.task_type !== 'once' && task.streak_days > 0">
                     · 已连续 {{ task.streak_days }} {{ streakUnit(task.task_type) }}
                   </template>
                   <template v-if="task.bonus_active"> · 连续奖励生效</template>
                   <template v-if="task.status === 'rejected'"> · 上次已驳回</template>
                 </span>
-                <TaskScoringDetails :task="task" />
+                <span v-if="task.challenge">{{ challengeRuleLabel(task.challenge) }}</span>
+                <TaskScoringDetails v-else :task="task" />
               </div>
               <n-button
                 v-if="canLogTask(task)"
@@ -691,7 +720,7 @@ async function adjustPoints() {
                 :disabled="quickLoggingId !== null && quickLoggingId !== task.id"
                 @click="quickLog(task)"
               >
-                代记
+                {{ task.challenge_version ? '更正记录' : '代记' }}
               </n-button>
               <span v-else class="pill" :class="task.status === 'done' ? 'teal' : 'amber'">
                 {{ taskStatus(task) }}
@@ -893,7 +922,9 @@ async function adjustPoints() {
     >
       <div v-if="parentTaskTarget" class="modal-form">
         <p><strong>{{ parentTaskTarget.task.title }}</strong></p>
-        <p class="muted">提交后任务即完成，你可为 {{ parentTaskTarget.task.child_name }} 存入这笔任务积分（{{ parentTaskTarget.task.points }} 分）。</p>
+        <p v-if="parentTaskTarget.task.challenge" class="muted">{{ challengeRuleLabel(parentTaskTarget.task.challenge) }} · 挑战奖励 {{ parentTaskTarget.task.points }} 分</p>
+        <p v-else class="muted">提交后任务即完成，你可为 {{ parentTaskTarget.task.child_name }} 存入这笔任务积分（{{ parentTaskTarget.task.points }} 分）。</p>
+        <ChallengeEntryInput v-if="parentTaskTarget.task.challenge" v-model="parentChallengeValue" :config="parentTaskTarget.task.challenge" :disabled="parentTaskBusy" />
         <div class="field">
           <label for="parent-task-note">备注（可选）</label>
           <n-input
@@ -908,8 +939,8 @@ async function adjustPoints() {
       <template #footer>
         <div class="modal-footer">
           <n-button class="parent-task-control" :disabled="parentTaskBusy" @click="parentTaskOpen = false">取消</n-button>
-          <n-button class="parent-task-control" type="primary" :loading="parentTaskBusy" @click="submitParentTask">
-            提交并完成
+          <n-button class="parent-task-control" type="primary" :loading="parentTaskBusy" :disabled="!validChallengeValue(parentTaskTarget?.task.challenge, parentChallengeValue)" @click="submitParentTask">
+            {{ parentTaskTarget?.task.challenge ? '保存打卡' : '提交并完成' }}
           </n-button>
         </div>
       </template>
@@ -969,6 +1000,7 @@ async function adjustPoints() {
           {{ targetTitle(reviewTarget) }}
         </p>
         <template v-if="reviewTarget && 'task_title' in reviewTarget">
+          <p v-if="reviewTarget.challenge_entry">挑战记录<template v-if="reviewTarget.challenge_entry.value !== null"> · {{ reviewTarget.challenge_entry.value }}</template> · {{ reviewTarget.challenge_entry.qualifies ? '符合计数条件' : '未达标' }}</p>
           <p v-if="reviewTarget.scoring_tier" class="review-tier">
             提交档位：{{ tierPointsLabel(reviewTarget.scoring_tier) }}（按提交时的档位审核）
           </p>

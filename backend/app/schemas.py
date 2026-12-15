@@ -3,6 +3,9 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
+from .challenges import ChallengeConfig, ChallengeEntry, ChallengeProgress
+
+
 Pin = Annotated[
     str, StringConstraints(min_length=4, max_length=4, pattern=r"^\d{4}$")
 ]
@@ -216,6 +219,7 @@ class TaskCreate(BaseModel):
     streak_threshold_days: int = Field(default=7, ge=1, le=30)
     streak_bonus_percent: int | None = Field(default=None, ge=0, le=100)
     scoring: TaskScoring = Field(default_factory=FixedScoring)
+    challenge: ChallengeConfig | None = None
     active: bool = True
 
     @field_validator("active_weekdays")
@@ -284,6 +288,8 @@ class TaskOut(BaseModel):
     active: bool
     pause_status: Literal["normal", "scheduled", "paused"] = "normal"
     scoring: TaskScoring = Field(default_factory=FixedScoring)
+    challenge: ChallengeConfig | None = None
+    challenge_progress: ChallengeProgress | None = None
 
 
 class TodayTaskOut(TaskOut):
@@ -291,6 +297,8 @@ class TodayTaskOut(TaskOut):
     status: TaskStatus
     submission_id: int | None
     submitted_tier: ScoringTierOut | None = None
+    challenge_entry: ChallengeEntry | None = None
+    challenge_version: datetime | None = None
 
 
 class SubmissionOut(BaseModel):
@@ -316,6 +324,7 @@ class SubmissionOut(BaseModel):
     bonus_percent: int
     scoring_tier: ScoringTierOut | None = None
     completed_at: datetime | None = None
+    challenge_entry: ChallengeEntry | None = None
 
 
 ParentTaskTitle = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
@@ -333,6 +342,7 @@ class ParentTaskCreate(BaseModel):
     task_type: TaskType = "daily"
     active_weekdays: ParentTaskWeekdays = Field(default_factory=lambda: list(range(1, 8)))
     active: bool = True
+    challenge: ChallengeConfig | None = None
 
 
 class ParentTaskUpdate(BaseModel):
@@ -356,10 +366,15 @@ class ParentTaskCard(BaseModel):
     period_key: str
     status: Literal["todo", "pending", "done"]
     reminded: bool
+    challenge_progress: ChallengeProgress | None = None
+    challenge_entry: ChallengeEntry | None = None
+    challenge_version: datetime | None = None
 
 
 class ParentTaskSubmissionCreate(BaseModel):
     note: str = Field(default="", max_length=200)
+    challenge_value: str | None = Field(default=None, max_length=100)
+    challenge_version: datetime | None = None
 
 
 class ParentTaskDepositBalance(BaseModel):
@@ -388,10 +403,12 @@ class ParentTaskSubmissionOut(BaseModel):
     period_key: str
     submitted_at: datetime
     confirmed_at: datetime | None
+    challenge_entry: ChallengeEntry | None = None
 
 
 class ReviewRequest(BaseModel):
     approve: bool
+    challenge_version: datetime | None = None
     note: str = Field(default="", max_length=500)
 
 

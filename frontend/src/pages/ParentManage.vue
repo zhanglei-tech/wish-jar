@@ -14,6 +14,8 @@ import { api } from '../api'
 import EmptyState from '../components/EmptyState.vue'
 import LevelBadge from '../components/LevelBadge.vue'
 import ParentNav from '../components/ParentNav.vue'
+import { buildChallenge, challengeProgressLabel, challengeRuleLabel, newChallenge } from '../challenges'
+import ChallengeEditor from '../components/ChallengeEditor.vue'
 import TaskScoringEditor from '../components/TaskScoringEditor.vue'
 import { levelBadgeName } from '../levels'
 import { buildScoring, newScoringDraft, streakUnit, taskPointsLabel } from '../taskScoring'
@@ -520,6 +522,10 @@ const taskOpen = ref(false)
 const editingTask = ref<Task | null>(null)
 const editingParentTask = ref<ParentTask | null>(null)
 const taskAudience = ref<Role>('child')
+const taskMode = ref<'regular' | 'challenge'>('regular')
+const challengeDraft = ref(newChallenge())
+const existingChallenge = computed(() => editingTask.value?.challenge ?? editingParentTask.value?.challenge)
+const isChallenge = computed(() => Boolean(existingChallenge.value) || taskMode.value === 'challenge')
 const parentTaskSaving = ref(false)
 const taskSaving = ref(false)
 const scoringDraft = ref(newScoringDraft())
@@ -614,6 +620,8 @@ function openNewTask() {
     weekly_start_time: '00:00',
   })
   resetTaskScoring()
+  taskMode.value = 'regular'
+  challengeDraft.value = newChallenge()
   taskOpen.value = true
 }
 
@@ -628,6 +636,7 @@ function openEditParentTask(task: ParentTask) {
   editingTask.value = null
   editingParentTask.value = task
   taskAudience.value = 'parent'
+  taskMode.value = task.challenge ? 'challenge' : 'regular'
   Object.assign(taskForm, {
     child_id: task.child_id,
     assigned_parent_id: task.assigned_parent_id,
@@ -643,11 +652,15 @@ function openEditParentTask(task: ParentTask) {
 
 async function saveParentTask() {
   if (parentTaskSaving.value) return
-  const { child_id, assigned_parent_id, task_type, active, description, active_weekdays } = taskForm
+  const { child_id, assigned_parent_id, active, description, active_weekdays } = taskForm
+  const task_type = isChallenge.value ? 'daily' : taskForm.task_type
   const title = taskForm.title.trim()
   const points = taskForm.points
   const existing = editingParentTask.value
   if (!title) return message.warning('请填写任务名字')
+  if (isChallenge.value && (!Number.isInteger(points) || points < 1 || points > 1000)) {
+    return message.warning('挑战奖励须为 1 至 1000 的整数')
+  }
   if (!Number.isInteger(points) || points < 0 || points > 1000) {
     return message.warning('积分须为 0 至 1000 的整数')
   }
@@ -655,7 +668,7 @@ async function saveParentTask() {
     return message.warning('至少选择一个适用星期')
   }
   const fields = { title, description, points, active }
-  const weekdays = task_type === 'daily' ? [...active_weekdays] : weekdayOptions.map((day) => day.value)
+  const weekdays = !isChallenge.value && task_type === 'daily' ? [...active_weekdays] : weekdayOptions.map((day) => day.value)
   parentTaskSaving.value = true
   try {
     if (existing) {
@@ -672,6 +685,7 @@ async function saveParentTask() {
       }
       const saved = await api.createParentTask({
         ...fields, child_id, assigned_parent_id, task_type, active_weekdays: weekdays,
+        ...(isChallenge.value ? { challenge: buildChallenge(challengeDraft.value) } : {}),
       })
       parentTasks.value = [...parentTasks.value, saved]
     }
@@ -688,6 +702,7 @@ function openEditTask(task: Task) {
   editingTask.value = task
   editingParentTask.value = null
   taskAudience.value = 'child'
+  taskMode.value = task.challenge ? 'challenge' : 'regular'
   Object.assign(taskForm, {
     child_id: task.child_id,
     goal_id: task.goal_id,
@@ -717,7 +732,7 @@ async function saveTask() {
     message.warning('至少选择一个适用星期')
     return
   }
-  const { task_type } = taskForm
+  const task_type = isChallenge.value ? 'daily' : taskForm.task_type
   if (task_type === 'weekly' && (
     !Number.isInteger(taskForm.weekly_start_day) || taskForm.weekly_start_day < 1 || taskForm.weekly_start_day > 7 ||
     !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(taskForm.weekly_start_time)
@@ -725,19 +740,22 @@ async function saveTask() {
     return message.warning('请选择开始星期并填写有效时间')
   }
   const { threshold, percent } = streakForm.value
-  if (task_type !== 'once' && (!Number.isInteger(threshold) || threshold < 1 || threshold > 30)) {
+  if (!isChallenge.value && task_type !== 'once' && (!Number.isInteger(threshold) || threshold < 1 || threshold > 30)) {
     return message.warning('连续完成门槛须为 1 至 30 的整数')
   }
-  if (task_type !== 'once' && (!Number.isInteger(percent) || percent < 0 || percent > 100)) {
+  if (!isChallenge.value && task_type !== 'once' && (!Number.isInteger(percent) || percent < 0 || percent > 100)) {
     return message.warning('额外奖励比例须为 0 至 100 的整数')
   }
   let scoring: TaskPayload['scoring']
   try {
-    scoring = buildScoring(scoringDraft.value)
+    scoring = isChallenge.value ? { mode: 'fixed' } : buildScoring(scoringDraft.value)
   } catch (err) {
     return message.warning(err instanceof Error ? err.message : '请检查档位设置')
   }
   const points = Number(taskForm.points) || 0
+  if (isChallenge.value && (!Number.isInteger(points) || points < 1 || points > 10000)) {
+    return message.warning('挑战奖励须为 1 至 10000 的整数')
+  }
   if (scoring.mode === 'fixed' && (!Number.isInteger(points) || points < 0 || points > 10000)) {
     return message.warning('积分须为 0 至 10000 的整数')
   }
@@ -751,18 +769,21 @@ async function saveTask() {
     task_type,
     requires_photo: taskForm.requires_photo,
     active: taskForm.active,
-    active_weekdays: task_type === 'daily' ? [...taskForm.active_weekdays] : [1, 2, 3, 4, 5, 6, 7],
+    active_weekdays: !isChallenge.value && task_type === 'daily' ? [...taskForm.active_weekdays] : [1, 2, 3, 4, 5, 6, 7],
     weekly_start_day: taskForm.weekly_start_day,
     weekly_start_time: taskForm.weekly_start_time,
-    streak_threshold_days: task_type === 'once' ? 7 : threshold,
-    streak_bonus_percent: task_type === 'once' ? 0 : percent,
+    streak_threshold_days: task_type === 'once' || isChallenge.value ? 7 : threshold,
+    streak_bonus_percent: task_type === 'once' || isChallenge.value ? 0 : percent,
   }
   taskSaving.value = true
   try {
     if (editingTask.value) {
       await api.updateTask(editingTask.value.id, base)
     } else {
-      const payload: TaskPayload = { ...base, child_id: taskForm.child_id }
+      const payload: TaskPayload = {
+        ...base, child_id: taskForm.child_id,
+        ...(isChallenge.value ? { challenge: buildChallenge(challengeDraft.value) } : {}),
+      }
       await api.createTask(payload)
     }
     message.success('任务已保存')
@@ -1327,7 +1348,7 @@ onMounted(load)
             <div class="row-main">
               <strong>{{ task.title }}</strong>
               <span>
-                {{ taskPointsLabel(task) }} · {{ taskTypeLabel(task.task_type) }}
+                {{ taskPointsLabel(task) }} · {{ task.challenge ? '连续挑战' : taskTypeLabel(task.task_type) }}
                 · {{ task.active ? '启用' : '停用' }}
                 <template v-if="task.goal_title"> · 目标 {{ task.goal_title }}</template>
                 <template v-if="task.reward_title"> · 专属 {{ task.reward_title }}</template>
@@ -1341,12 +1362,13 @@ onMounted(load)
                   <template v-if="task.streak_days"> · 已连续 {{ task.streak_days }} {{ streakUnit(task.task_type) }}</template>
                 </template>
               </span>
+              <span v-if="task.challenge">{{ challengeRuleLabel(task.challenge) }}<template v-if="task.challenge_progress"> · {{ challengeProgressLabel(task.challenge_progress) }}</template></span>
               <span v-if="task.pause_status === 'paused'">已暂停 · 连续奖励保留</span>
               <span v-else-if="task.pause_status === 'scheduled'">明天起暂停 · 今天的打卡保留</span>
             </div>
             <div class="row-actions">
               <n-button
-                v-if="task.task_type === 'daily' && (task.active || task.pause_status !== 'normal')"
+                v-if="!task.challenge && task.task_type === 'daily' && (task.active || task.pause_status !== 'normal')"
                 class="parent-task-control"
                 size="small"
                 tertiary
@@ -1378,9 +1400,10 @@ onMounted(load)
                 <strong>{{ task.title }}</strong>
                 <span>{{ task.assigned_parent_name }} 执行 · {{ task.child_name }} 受益</span>
                 <span>
-                  任务分值 {{ task.points }} 分 · {{ taskTypeLabel(task.task_type) }} · {{ task.active ? '启用' : '停用' }}
+                  {{ task.challenge ? '挑战奖励' : '任务分值' }} {{ task.points }} 分 · {{ task.challenge ? '连续挑战' : taskTypeLabel(task.task_type) }} · {{ task.active ? '启用' : '停用' }}
                   <template v-if="task.task_type === 'daily' && task.active_weekdays.length < 7"> · {{ weekdayLabel(task.active_weekdays) }}</template>
                 </span>
+                <span v-if="task.challenge">{{ challengeRuleLabel(task.challenge) }}</span>
               </div>
               <div class="row-actions">
                 <n-button class="parent-task-control" size="small" tertiary @click="openEditParentTask(task)">编辑</n-button>
@@ -1838,10 +1861,17 @@ onMounted(load)
     >
       <div class="modal-form">
         <div v-if="!editingTask && !editingParentTask" class="field">
-          <label for="task-audience">任务类型</label>
+          <label for="task-audience">执行人类型</label>
           <select id="task-audience" v-model="taskAudience" class="native-input" :disabled="parentTaskSaving" @change="changeTaskAudience">
             <option value="child">孩子任务</option>
             <option value="parent">家长任务</option>
+          </select>
+        </div>
+        <div v-if="!editingTask && !editingParentTask" class="field">
+          <label for="task-mode">任务类型</label>
+          <select id="task-mode" v-model="taskMode" class="native-input">
+            <option value="regular">普通任务</option>
+            <option value="challenge">连续挑战</option>
           </select>
         </div>
         <p v-if="editingParentTask" class="hint">若要更换执行家长、受益孩子或周期，请停用旧任务并新建。</p>
@@ -1903,12 +1933,12 @@ onMounted(load)
             :maxlength="taskAudience === 'parent' ? 1000 : undefined"
           />
         </div>
-        <div class="field-row" :class="{ three: taskAudience === 'parent' || scoringDraft.mode === 'fixed' }">
-          <div v-if="taskAudience === 'parent' || scoringDraft.mode === 'fixed'" class="field">
-            <label for="task-base-points">{{ taskAudience === 'parent' ? '任务分值' : '积分' }}</label>
-            <input id="task-base-points" v-model.number="taskForm.points" type="number" min="0" :max="taskAudience === 'parent' ? 1000 : 10000" class="native-input" />
+        <div class="field-row" :class="{ three: isChallenge || taskAudience === 'parent' || scoringDraft.mode === 'fixed' }">
+          <div v-if="isChallenge || taskAudience === 'parent' || scoringDraft.mode === 'fixed'" class="field">
+            <label for="task-base-points">{{ isChallenge ? '挑战奖励积分' : taskAudience === 'parent' ? '任务分值' : '积分' }}</label>
+            <input id="task-base-points" v-model.number="taskForm.points" type="number" :min="isChallenge ? 1 : 0" :disabled="Boolean(existingChallenge)" :max="taskAudience === 'parent' ? 1000 : 10000" class="native-input" />
           </div>
-          <div class="field">
+          <div v-if="!isChallenge" class="field">
             <label for="task-period">周期</label>
             <select id="task-period" v-model="taskForm.task_type" class="native-input" :disabled="Boolean(editingParentTask)">
               <option v-for="option in taskTypeOptions" :key="option.value" :value="option.value">
@@ -1924,7 +1954,7 @@ onMounted(load)
             </select>
           </div>
         </div>
-        <div v-if="taskAudience === 'child' && taskForm.task_type === 'weekly'" class="field">
+        <div v-if="!isChallenge && taskAudience === 'child' && taskForm.task_type === 'weekly'" class="field">
           <label for="weekly-start-day">每周开始时间</label>
           <div class="field-row">
             <select id="weekly-start-day" v-model.number="taskForm.weekly_start_day" class="native-input" aria-label="开始星期">
@@ -1934,7 +1964,7 @@ onMounted(load)
           </div>
           <p class="hint">按家庭时区，到点后显示并可打卡，持续至周日结束。</p>
         </div>
-        <div v-if="taskForm.task_type === 'daily'" class="field">
+        <div v-if="!isChallenge && taskForm.task_type === 'daily'" class="field">
           <label>适用星期</label>
           <div class="weekday-row">
             <button
@@ -1954,8 +1984,10 @@ onMounted(load)
             只在选中的星期出现。<template v-if="taskAudience === 'child'">不选的日期不计入连续打卡，也不会中断连续。</template>
           </p>
         </div>
-        <TaskScoringEditor v-if="taskAudience === 'child'" v-model="scoringDraft" :task-type="taskForm.task_type" />
-        <template v-if="taskAudience === 'child' && taskForm.task_type !== 'once'">
+        <p v-if="existingChallenge" class="hint">{{ challengeRuleLabel(existingChallenge) }}。如需调整挑战规则，请停用并新建。</p>
+        <ChallengeEditor v-else-if="isChallenge" v-model="challengeDraft" />
+        <TaskScoringEditor v-if="!isChallenge && taskAudience === 'child'" v-model="scoringDraft" :task-type="taskForm.task_type" />
+        <template v-if="!isChallenge && taskAudience === 'child' && taskForm.task_type !== 'once'">
           <div class="field-row" :class="{ three: scoringDraft.mode === 'fixed' }">
             <div class="field">
               <label for="task-streak-threshold">连续门槛（{{ streakUnit(taskForm.task_type) }}）</label>

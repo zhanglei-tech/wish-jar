@@ -1,4 +1,4 @@
-import type { ScoringTier, Task, TaskScoring, TaskType } from './types'
+import type { ScoringTier, Task, TaskScoring, TaskType, TodayTask } from './types'
 
 export const defaultFamilyTimezone = 'Asia/Shanghai'
 export const scoringModeLabels: Record<TaskScoring['mode'], string> = {
@@ -11,6 +11,7 @@ export function scoringFor(task: Task): TaskScoring {
 }
 
 export function taskPointsLabel(task: Task): string {
+  if (task.challenge) return `挑战完成 +${task.points} 积分`
   const scoring = scoringFor(task)
   return scoring.mode === 'fixed' ? `+${task.points} 积分` : scoringModeLabels.manual
 }
@@ -23,8 +24,8 @@ export function tierPointsLabel(tier: ScoringTier): string {
   return `${tier.label} · ${tier.points} 分`
 }
 
-export function canLogTask(task: { status: string }): boolean {
-  return task.status !== 'done' && task.status !== 'pending'
+export function canLogTask(task: TodayTask): boolean {
+  return !task.challenge_progress?.completed && (Boolean(task.challenge_version) || (task.status !== 'done' && task.status !== 'pending'))
 }
 
 export type ScoringDraft = {
